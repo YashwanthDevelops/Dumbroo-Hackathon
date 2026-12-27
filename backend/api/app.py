@@ -19,6 +19,7 @@ from backend.domain.comparison import (
 )
 from backend.domain.engine import InvestigationEngine
 from backend.domain.models import (
+    AIRuntimeStatus,
     EvaluationReport,
     LedgerEntry,
     Observation,
@@ -110,8 +111,8 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/api/ai/status")
-    def ai_status() -> dict[str, Any]:
+    @app.get("/api/ai/status", response_model=AIRuntimeStatus)
+    def ai_status() -> AIRuntimeStatus:
         return get_ai_runtime_status()
 
     @app.get("/api/scenarios")

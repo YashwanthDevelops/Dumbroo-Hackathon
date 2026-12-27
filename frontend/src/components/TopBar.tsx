@@ -23,6 +23,8 @@ export function TopBar() {
     run !== null &&
     !["recommended", "escalated", "stopped", "failed"].includes(run.status);
   const isStopped = run?.status === "stopped";
+  const isLiveAI =
+    run?.ai_trace?.mode === "live" || Boolean(aiStatus?.live_enabled);
 
   return (
     <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#E8E8EC] bg-white px-3.5">
@@ -91,15 +93,11 @@ export function TopBar() {
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              run?.ai_trace?.mode === "live" || aiStatus?.live_enabled
-                ? "bg-[#2563EB]"
-                : "bg-[#16A34A]"
+              isLiveAI ? "bg-[#2563EB]" : "bg-[#16A34A]"
             }`}
           />
           <span>
-            {run?.ai_trace?.mode === "live" || aiStatus?.live_enabled
-              ? "Live AI (Env)"
-              : "Recorded AI (Keyless)"}
+            {isLiveAI ? "Live AI (Env)" : "Recorded AI (Keyless)"}
           </span>
         </div>
 

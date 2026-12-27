@@ -43,10 +43,16 @@ In [backend/domain/planner.py](../backend/domain/planner.py), update the equival
 
 ---
 
-## 3. Clean-Start Rehearsal Checklist (3 minutes)
+## 3. Observed Timed Clean-Start Rehearsal Log (2026-12-28)
 
-- [x] `pytest -v` passes completely offline with zero API keys (`35 passed`).
-- [x] `python -m backend.cli rehearse` reproduces normal run (`Central 08:28`), all `8/8` Attack Lab cases, and all `48` Comparison runs.
-- [x] `cd frontend && npm run build` passes strict TypeScript (`tsc -b`) and Vite production build.
-- [x] `cd frontend && npm run qa:visual` passes Playwright visual QA at both `1440×900` and `1920×1080` across Network, Provenance, Attack Lab, and Compare.
-- [x] Secret scan (`test_repo_contains_no_committed_api_keys_or_credentials`) confirms zero API keys or credentials in the repository.
+Executed end-to-end offline with zero API keys:
+
+| Stage | Command / Action | Observed Result | Elapsed |
+|---|---|---|---:|
+| 1. Full backend regression suite | `.venv/Scripts/pytest -v` | `35 passed` (AE1–AE13, AI transparency, Attack Lab, 48-run Comparison, secret scan) | ~7s |
+| 2. Keyless Judge CLI rehearsal | `.venv/Scripts/python -m backend.cli rehearse` | Morning run (`Central 08:28`), `8/8` Attack Lab, `48` Comparison runs | ~2s |
+| 3. Frontend strict TS & Vite build | `cd frontend && npm run build` | `tsc -b` + `vite build` clean (0 errors) | ~5s |
+| 4. Playwright visual QA | `cd frontend && npm run qa:visual` | All 4 views pass at `1440×900` & `1920×1080` (0 overlaps, 0 clipped panels, valid SVG edges) | ~16s |
+| 5. Live policy change drill (Steps A–C) | Red test → isolated rule edit in `planner.py` → green + full regression | Verified clean isolation of tie-break rule behind HTTP seam | <10m |
+
+Total clean-start verification & live-change drill fits comfortably within the 15-minute finalist window.

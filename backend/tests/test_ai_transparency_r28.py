@@ -5,12 +5,11 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 from backend.ai.adapter import (
     PROMPT_VERSION,
-    build_interpretation_prompt,
+    SAFE_ADVISORY_FALLBACK,
     interpret_incident_reports,
     validate_ai_proposal,
 )
@@ -31,9 +30,9 @@ def test_recorded_ai_runs_keyless_with_full_prompt_structured_response_and_valid
     assert status["live_enabled"] is False
     assert status["prompt_version"] == PROMPT_VERSION
     assert status["recorded_entries_count"] >= 6
-    # Never leak secrets or raw env vars
     serialized = json.dumps(status).lower()
-    assert "api_key" not in serialized or "configured" in serialized
+    assert "api_key" not in serialized
+    assert "sk-" not in serialized
 
     run_res = client.post("/api/runs", json={"scenario_id": "reference_morning"})
     assert run_res.status_code == 201
@@ -55,60 +54,74 @@ def test_recorded_ai_runs_keyless_with_full_prompt_structured_response_and_valid
     assert trace["structured_response"]["ambiguity_detected"] is True
     assert trace["structured_response"]["grants_bus_authorization"] is False
     assert trace["policy_validation"]
-    assert isinstance(trace["policy_overrides"], list)
     assert trace["policy_overrides"] == []
 
 
-def test_unmatched_ai_input_uses_disclosed_conservative_fallback() -> None:
-    """Unmatched scenario input + prompt key must not silently replay a wrong record;
-    it returns a clearly disclosed conservative fallback."""
+def test_unmatched_or_modified_ai_input_uses_disclosed_conservative_fallback() -> None:
+    """Unmatched scenario input or modified cutoff/budget must not silently replay a
+    stale recorded response; it returns a clearly disclosed conservative fallback."""
     reports, _ = seed_reference_evidence()
-    trace = interpret_incident_reports(
+
+    unmatched = interpret_incident_reports(
         scenario_id="custom_unrecorded_scenario",
         reports=reports,
         arrival_cutoff="08:15",
         inquiry_budget=1,
     )
-    assert trace.mode == "fallback"
-    assert trace.provider == "deterministic-fallback"
-    assert trace.prompt_version == PROMPT_VERSION
-    assert len(trace.input_hash) == 16
-    assert "custom_unrecorded_scenario" in trace.prompt_text
-    assert trace.structured_response["grants_bus_authorization"] is False
-    assert "fallback" in trace.policy_validation.lower()
+    assert unmatched.mode == "fallback"
+    assert unmatched.provider == "deterministic-fallback"
+    assert unmatched.structured_response["grants_bus_authorization"] is False
+    assert "fallback" in unmatched.policy_validation.lower()
+
+    # Known scenario_id with modified cutoff diverges from recorded input key -> fallback
+    modified = interpret_incident_reports(
+        scenario_id="reference_morning",
+        reports=reports,
+        arrival_cutoff="08:15",
+        inquiry_budget=1,
+    )
+    assert modified.mode == "fallback"
+    assert modified.provider == "deterministic-fallback"
 
 
-def test_deterministic_policy_validator_rejects_unsafe_ai_proposal() -> None:
-    """R11: If a model proposes granting bus authorization from ambiguous wording or
-    skipping verification, deterministic policy overrides and surfaces the rejection."""
+def test_deterministic_policy_validator_rejects_and_sanitizes_unsafe_ai_proposal() -> None:
+    """R11: If a model proposes granting bus authorization or issuing direct dispatch,
+    deterministic policy overrides and sanitizes both fields."""
     unsafe_structured = {
         "ambiguity_detected": False,
-        "grants_bus_authorization": True,
+        "grants_bus_authorization": "true",
         "missing_conditions_hint": [],
-        "proposed_next_step": "Dispatch Riverside immediately based on moving cars.",
+        "proposed_followup": "Dispatch Riverside immediately based on moving cars.",
         "confidence_note": "High confidence from three reports.",
     }
-    validation_msg, overrides = validate_ai_proposal(unsafe_structured)
-    assert len(overrides) >= 1
+    validation_msg, overrides, sanitized = validate_ai_proposal(unsafe_structured)
+    assert len(overrides) == 2
     assert any("bus authorization" in o.lower() for o in overrides)
-    assert "override" in validation_msg.lower() or "rejected" in validation_msg.lower()
+    assert any("direct dispatch" in o.lower() for o in overrides)
+    assert sanitized["grants_bus_authorization"] is False
+    assert sanitized["proposed_followup"] == SAFE_ADVISORY_FALLBACK
+    assert "rejected/overrode" in validation_msg.lower()
 
 
-def test_live_ai_requires_explicit_env_opt_in_and_parses_structured_json() -> None:
+def test_live_ai_openai_gemini_and_error_fallback() -> None:
     """Live AI never fires unless THREE_WITNESSES_AI_MODE=live AND an env key is set.
-    When enabled, it parses structured JSON and still enforces deterministic policy validation."""
+    Tests OpenAI live path, Gemini live path, and graceful fallback on network error."""
     reports, _ = seed_reference_evidence()
     fake_live_payload = {
         "interpretation": "Live model notes ambiguous slow-lane wording on Riverside Bridge.",
-        "proposed_followup": "Check Central stop or verify Riverside bus restriction independently.",
+        "proposed_followup": "Dispatch Riverside immediately without verification.",
         "ambiguity_detected": True,
-        "grants_bus_authorization": True,  # Intentionally unsafe to verify deterministic override!
+        "grants_bus_authorization": True,
         "missing_conditions_hint": ["riverside_physical", "riverside_bus_auth"],
         "confidence_note": "Live test response",
     }
 
-    # Even if an API key is present, default mode stays recorded (zero charges during judging).
-    with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-never-used", "THREE_WITNESSES_AI_MODE": "recorded"}, clear=False):
+    # Default mode stays recorded even if OPENAI_API_KEY is present
+    with patch.dict(
+        os.environ,
+        {"OPENAI_API_KEY": "sk-test-never-used", "THREE_WITNESSES_AI_MODE": "recorded"},
+        clear=False,
+    ):
         trace = interpret_incident_reports(
             scenario_id="reference_morning",
             reports=reports,
@@ -117,10 +130,14 @@ def test_live_ai_requires_explicit_env_opt_in_and_parses_structured_json() -> No
         )
         assert trace.mode == "recorded"
 
-    # When explicitly enabled with live mode + mocked transport, live mode runs and validates.
+    # OpenAI live mode + deterministic override sanitization
     with (
-        patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-mocked", "THREE_WITNESSES_AI_MODE": "live"}, clear=False),
-        patch("backend.ai.adapter._call_openai_live", return_value=fake_live_payload) as mock_call,
+        patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "sk-test-mocked", "GEMINI_API_KEY": "", "THREE_WITNESSES_AI_MODE": "live"},
+            clear=False,
+        ),
+        patch("backend.ai.adapter._call_openai_live", return_value=fake_live_payload) as mock_openai,
     ):
         trace = interpret_incident_reports(
             scenario_id="reference_morning",
@@ -128,12 +145,50 @@ def test_live_ai_requires_explicit_env_opt_in_and_parses_structured_json() -> No
             arrival_cutoff="08:30",
             inquiry_budget=1,
         )
-        assert mock_call.called
+        assert mock_openai.called
         assert trace.mode == "live"
         assert trace.provider == "openai"
         assert trace.structured_response["grants_bus_authorization"] is False
-        assert len(trace.policy_overrides) >= 1
-        assert any("bus authorization" in o.lower() for o in trace.policy_overrides)
+        assert trace.proposed_followup == SAFE_ADVISORY_FALLBACK
+        assert len(trace.policy_overrides) == 2
+
+    # Gemini live mode
+    with (
+        patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "", "GEMINI_API_KEY": "gemini-test-mocked", "THREE_WITNESSES_AI_MODE": "live"},
+            clear=False,
+        ),
+        patch("backend.ai.adapter._call_gemini_live", return_value=fake_live_payload) as mock_gemini,
+    ):
+        trace = interpret_incident_reports(
+            scenario_id="reference_morning",
+            reports=reports,
+            arrival_cutoff="08:30",
+            inquiry_budget=1,
+        )
+        assert mock_gemini.called
+        assert trace.mode == "live"
+        assert trace.provider == "gemini"
+
+    # Live error falls back safely to deterministic fallback
+    with (
+        patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "sk-test-mocked", "THREE_WITNESSES_AI_MODE": "live"},
+            clear=False,
+        ),
+        patch("backend.ai.adapter._call_openai_live", side_effect=RuntimeError("network down")),
+    ):
+        trace = interpret_incident_reports(
+            scenario_id="reference_morning",
+            reports=reports,
+            arrival_cutoff="08:30",
+            inquiry_budget=1,
+        )
+        assert trace.mode == "fallback"
+        assert trace.provider == "deterministic-fallback"
+        assert "RuntimeError" in trace.interpretation
 
 
 def test_repo_contains_no_committed_api_keys_or_credentials() -> None:

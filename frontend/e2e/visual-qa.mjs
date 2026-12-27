@@ -23,14 +23,41 @@ function boxesOverlap(a, b, margin = 2) {
   );
 }
 
-async function checkNoHorizontalOverflow(page, viewport, label) {
-  const dims = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
+async function checkLayoutAndClipping(page, viewport, label) {
+  const dims = await page.evaluate(() => {
+    const panels = Array.from(document.querySelectorAll("header, aside, main"));
+    const outOfBounds = panels
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          tag: el.tagName.toLowerCase(),
+          left: Math.round(r.left),
+          right: Math.round(r.right),
+          top: Math.round(r.top),
+          bottom: Math.round(r.bottom),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
+      })
+      .filter(
+        (b) =>
+          b.w > 0 &&
+          b.h > 0 &&
+          (b.left < -2 || b.right > window.innerWidth + 2 || b.bottom > window.innerHeight + 2),
+      );
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+      outOfBounds,
+    };
+  });
   assert(
     dims.scrollWidth <= dims.clientWidth + 1,
     `[${viewport.name} / ${label}] Horizontal overflow detected: scrollWidth=${dims.scrollWidth} > clientWidth=${dims.clientWidth}`,
+  );
+  assert(
+    dims.outOfBounds.length === 0,
+    `[${viewport.name} / ${label}] Clipped/out-of-viewport panels detected: ${JSON.stringify(dims.outOfBounds)}`,
   );
 }
 
@@ -98,7 +125,7 @@ async function runViewportQA(browser, viewport) {
     assert(e.d.startsWith("M") && (e.w > 0 || e.h > 0), `[${viewport.name}] Broken SVG edge path: ${JSON.stringify(e)}`);
   }
 
-  await checkNoHorizontalOverflow(page, viewport, "Network (ready)");
+  await checkLayoutAndClipping(page, viewport, "Network (ready)");
   console.log(`  [PASS] Network constellation: 7 nodes, 0 overlaps, ${edgeStats.length} routed edges`);
 
   // 2. Selection check: clicking Scout updates Inspector Panel
@@ -129,7 +156,7 @@ async function runViewportQA(browser, viewport) {
     aiCardText.includes("Riverside Bridge") && aiCardText.includes("grants_bus_authorization"),
     `[${viewport.name}] AI trace card missing prompt or structured response inspection`,
   );
-  await checkNoHorizontalOverflow(page, viewport, "Network (executed + AI trace)");
+  await checkLayoutAndClipping(page, viewport, "Network (executed + AI trace)");
   console.log("  [PASS] Execute run -> Central (08:28) & AI prompt/response/policy inspection");
 
   // 4. Reset, Step once, Stop, and Authorize New Run
@@ -156,26 +183,26 @@ async function runViewportQA(browser, viewport) {
   // 5. Provenance view: 100-mirror injection consistency
   await page.getByRole("tab", { name: /^Provenance$/i }).click();
   await page.waitForTimeout(250);
-  await checkNoHorizontalOverflow(page, viewport, "Provenance (initial)");
+  await checkLayoutAndClipping(page, viewport, "Provenance (initial)");
   const mirrorBtn = page.getByRole("button", { name: /\+100/i });
   await mirrorBtn.click();
   await page.waitForFunction(
     () => document.body.innerText.includes("103"),
     { timeout: 5000 },
   );
-  await checkNoHorizontalOverflow(page, viewport, "Provenance (103 reports)");
+  await checkLayoutAndClipping(page, viewport, "Provenance (103 reports)");
   console.log("  [PASS] Provenance view + 100-mirror stress (103 reports)");
 
   // 6. Attack Lab view: Run All + Reset + zero overflow
   await page.getByRole("button", { name: /^Attack Lab$/i }).click();
   await page.waitForTimeout(300);
-  await checkNoHorizontalOverflow(page, viewport, "Attack Lab (initial)");
+  await checkLayoutAndClipping(page, viewport, "Attack Lab (initial)");
   await page.getByRole("button", { name: /Run All/i }).click();
   await page.waitForFunction(
     () => document.body.innerText.includes("8/8"),
     { timeout: 10000 },
   );
-  await checkNoHorizontalOverflow(page, viewport, "Attack Lab (after Run All)");
+  await checkLayoutAndClipping(page, viewport, "Attack Lab (after Run All)");
   await page.locator('button[title="Reset all cases"]').click();
   await page.waitForTimeout(200);
   console.log("  [PASS] Attack Lab Run All (8/8) + Reset All");
@@ -189,7 +216,7 @@ async function runViewportQA(browser, viewport) {
       document.body.innerText.includes("7/7"),
     { timeout: 10000 },
   );
-  await checkNoHorizontalOverflow(page, viewport, "Compare (6x8)");
+  await checkLayoutAndClipping(page, viewport, "Compare (6x8)");
   console.log("  [PASS] Compare workbench (6x8 = 48 runs) matches HTTP API");
 
   assert(

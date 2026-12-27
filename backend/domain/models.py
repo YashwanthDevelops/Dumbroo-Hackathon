@@ -205,6 +205,18 @@ class AITrace(BaseModel):
     policy_overrides: list[str] = Field(default_factory=list)
 
 
+class AIRuntimeStatus(BaseModel):
+    active_mode: Literal["recorded", "live"]
+    requested_mode: str
+    live_enabled: bool
+    active_provider: str
+    active_model: str
+    prompt_version: str
+    recorded_entries_count: int
+    providers_configured: dict[str, bool]
+    keyless_default: bool = True
+
+
 class OriginDetail(BaseModel):
     origin_id: str
     observation_id: str
