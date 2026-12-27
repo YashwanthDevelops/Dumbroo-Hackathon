@@ -12,9 +12,11 @@ import { CivitasStudioView } from "./components/CivitasStudioView";
 import { CivitasPlaygroundView } from "./components/CivitasPlaygroundView";
 import { CivitasDiagnosticsView } from "./components/CivitasDiagnosticsView";
 import { CivitasMissionsView } from "./components/CivitasMissionsView";
+import { CivitasMissionControlView } from "./components/CivitasMissionControlView";
 import { CivitasVerificationView } from "./components/CivitasVerificationView";
 import { CivitasSocialView } from "./components/CivitasSocialView";
 import { CivitasWorkbenchView } from "./components/CivitasWorkbenchView";
+import { CivitasWitnessesView } from "./components/CivitasWitnessesView";
 import { useNetworkStore } from "./store/useNetworkStore";
 import { useCivitasStore } from "./store/useCivitasStore";
 
@@ -43,6 +45,8 @@ export function App() {
         <CivitasHomeView />
       ) : activeMode === "missions" ? (
         <CivitasMissionsView />
+      ) : activeMode === "mission_control" ? (
+        <CivitasMissionControlView />
       ) : activeMode === "discover" ? (
         <CivitasDirectoryView />
       ) : activeMode === "studio" ? (
@@ -55,6 +59,8 @@ export function App() {
         <CivitasSocialView />
       ) : activeMode === "workbench" ? (
         <CivitasWorkbenchView />
+      ) : activeMode === "witnesses" ? (
+        <CivitasWitnessesView />
       ) : activeMode === "diagnostics" ? (
         <CivitasDiagnosticsView />
       ) : activeMode === "network" ? (

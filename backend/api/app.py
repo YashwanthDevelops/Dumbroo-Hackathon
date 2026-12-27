@@ -9,6 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.ai.adapter import get_ai_runtime_status
+from backend.civitas.mission_control_engine import MissionControlEngine
+from backend.civitas.mission_control_router import create_mission_control_router
+from backend.civitas.mission_control_store import MissionControlStore
 from backend.civitas.mission_engine import CivitasMissionEngine
 from backend.civitas.mission_models import (
     CreateMissionRequest,
@@ -94,6 +97,9 @@ from backend.civitas.social_store import CivitasSocialStore
 from backend.civitas.tools import list_playground_tools
 from backend.civitas.workbench_router import create_workbench_router
 from backend.civitas.workbench_store import WorkbenchStore
+from backend.civitas.witnesses_engine import CivitasWitnessesEngine
+from backend.civitas.witnesses_router import create_witnesses_router
+from backend.civitas.witnesses_store import CivitasWitnessesStore
 from backend.domain.attacks import (
     AttackCaseSnapshot,
     AttackExecutionResult,
@@ -205,6 +211,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
     studio = CivitasStudioService(civitas=civitas, studio_store=studio_store)
     mission_store = CivitasMissionStore(db_path=resolved_db)
     missions = CivitasMissionEngine(civitas=civitas, mission_store=mission_store)
+    mc_store = MissionControlStore(db_path=resolved_db)
+    mission_control = MissionControlEngine(
+        civitas=civitas,
+        mission_store=mission_store,
+        mission_engine=missions,
+        control_store=mc_store,
+    )
+    app.include_router(create_mission_control_router(mission_control))
     verification_store = CivitasVerificationStore(db_path=resolved_db)
     verification = CivitasVerificationEngine(civitas=civitas, store=verification_store)
     app.include_router(create_verification_router(verification))
@@ -217,6 +231,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
     app.include_router(create_social_router(social))
     workbench_store = WorkbenchStore(db_path=resolved_db)
     app.include_router(create_workbench_router(workbench_store))
+    witnesses_store = CivitasWitnessesStore(db_path=resolved_db)
+    witnesses = CivitasWitnessesEngine(
+        civitas=civitas,
+        store=witnesses_store,
+        verification_store=verification_store,
+    )
+    app.include_router(create_witnesses_router(witnesses))
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
