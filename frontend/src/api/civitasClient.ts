@@ -3,6 +3,12 @@ import type {
   CatalogResponse,
   CreateAgentPayload,
   DiagnosticsReport,
+  ModelBenchmarkReport,
+  ModelDiscoveryReport,
+  PlaygroundRunRecord,
+  PlaygroundRunRequest,
+  PlaygroundToolDefinition,
+  QueueSnapshot,
   SignedSubmissionEnvelope,
   VerifySubmissionResult,
   WorkspaceExport,
@@ -92,4 +98,35 @@ export const civitasApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  discoverModels: (probeTimeout = 3) =>
+    civitasFetch<ModelDiscoveryReport>(
+      `/civitas/runtime/models?probe_timeout=${probeTimeout}`,
+    ),
+  benchmarkModel: (model: string, timeoutSeconds = 90) =>
+    civitasFetch<ModelBenchmarkReport>("/civitas/runtime/benchmark", {
+      method: "POST",
+      body: JSON.stringify({ model, timeout_seconds: timeoutSeconds }),
+    }),
+  listPlaygroundTools: () =>
+    civitasFetch<PlaygroundToolDefinition[]>("/civitas/runtime/tools"),
+  getRuntimeQueues: () =>
+    civitasFetch<Record<string, QueueSnapshot>>("/civitas/runtime/queues"),
+  runPlayground: (payload: PlaygroundRunRequest) =>
+    civitasFetch<PlaygroundRunRecord>("/civitas/runtime/runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listPlaygroundRuns: (workspaceId?: string) =>
+    civitasFetch<PlaygroundRunRecord[]>(
+      workspaceId
+        ? `/civitas/runtime/runs?workspace_id=${encodeURIComponent(workspaceId)}`
+        : "/civitas/runtime/runs",
+    ),
+  replayPlaygroundRun: (runId: string) =>
+    civitasFetch<PlaygroundRunRecord>(`/civitas/runtime/runs/${runId}/replay`),
+  cancelPlaygroundRun: (runId: string) =>
+    civitasFetch<{ run_id: string; cancel_requested: boolean }>(
+      `/civitas/runtime/runs/${runId}/cancel`,
+      { method: "POST" },
+    ),
 };

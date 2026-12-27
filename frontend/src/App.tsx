@@ -9,6 +9,7 @@ import { CompareWorkspace } from "./components/CompareWorkspace";
 import { CivitasHomeView } from "./components/CivitasHomeView";
 import { CivitasDirectoryView } from "./components/CivitasDirectoryView";
 import { CivitasStudioView } from "./components/CivitasStudioView";
+import { CivitasPlaygroundView } from "./components/CivitasPlaygroundView";
 import { CivitasDiagnosticsView } from "./components/CivitasDiagnosticsView";
 import { useNetworkStore } from "./store/useNetworkStore";
 import { useCivitasStore } from "./store/useCivitasStore";
@@ -40,6 +41,8 @@ export function App() {
         <CivitasDirectoryView />
       ) : activeMode === "studio" ? (
         <CivitasStudioView />
+      ) : activeMode === "playground" ? (
+        <CivitasPlaygroundView />
       ) : activeMode === "diagnostics" ? (
         <CivitasDiagnosticsView />
       ) : activeMode === "network" ? (

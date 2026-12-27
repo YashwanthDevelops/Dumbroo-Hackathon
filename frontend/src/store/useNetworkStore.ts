@@ -12,6 +12,7 @@ export type WorkspaceMode =
   | "home"
   | "discover"
   | "studio"
+  | "playground"
   | "network"
   | "attack"
   | "compare"

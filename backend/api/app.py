@@ -30,7 +30,19 @@ from backend.civitas.service import (
     CivitasNotFoundError,
     CivitasService,
 )
+from backend.civitas.providers import benchmark_ollama_model, discover_models
+from backend.civitas.runtime import CivitasRuntimeService
+from backend.civitas.runtime_models import (
+    BenchmarkRequest,
+    ModelBenchmarkReport,
+    ModelDiscoveryReport,
+    PlaygroundRunRecord,
+    PlaygroundRunRequest,
+    PlaygroundToolDefinition,
+    QueueSnapshot,
+)
 from backend.civitas.store import CivitasStore
+from backend.civitas.tools import list_playground_tools
 from backend.domain.attacks import (
     AttackCaseSnapshot,
     AttackExecutionResult,
@@ -137,6 +149,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     store = SQLiteRunStore(db_path=resolved_db)
     civitas_store = CivitasStore(db_path=resolved_db)
     civitas = CivitasService(store=civitas_store)
+    runtime = CivitasRuntimeService(store=civitas_store)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -254,6 +267,55 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.post("/api/civitas/submissions/verify", response_model=VerifySubmissionResult)
     def verify_submission(req: VerifySubmissionRequest) -> VerifySubmissionResult:
         return civitas.verify_submission(req)
+
+    # ------------------------------------------------------------------
+    # Civitas AI Runtime, Model Discovery, Benchmark & Playground (Issue #11)
+    # ------------------------------------------------------------------
+    @app.get("/api/civitas/runtime/models", response_model=ModelDiscoveryReport)
+    def runtime_discover_models(probe_timeout: float = Query(default=3.0, ge=0.5, le=15.0)) -> ModelDiscoveryReport:
+        return discover_models(probe_timeout=probe_timeout)
+
+    @app.post("/api/civitas/runtime/benchmark", response_model=ModelBenchmarkReport)
+    def runtime_benchmark_model(req: BenchmarkRequest) -> ModelBenchmarkReport:
+        return benchmark_ollama_model(req.model, timeout_seconds=req.timeout_seconds)
+
+    @app.get("/api/civitas/runtime/tools", response_model=list[PlaygroundToolDefinition])
+    def runtime_list_tools() -> list[PlaygroundToolDefinition]:
+        return list_playground_tools()
+
+    @app.get("/api/civitas/runtime/queues", response_model=dict[str, QueueSnapshot])
+    def runtime_queues() -> dict[str, QueueSnapshot]:
+        return runtime.queue_snapshots()
+
+    @app.post("/api/civitas/runtime/runs", response_model=PlaygroundRunRecord, status_code=201)
+    def runtime_create_run(req: PlaygroundRunRequest) -> PlaygroundRunRecord:
+        return runtime.run_playground(req)
+
+    @app.get("/api/civitas/runtime/runs", response_model=list[PlaygroundRunRecord])
+    def runtime_list_runs(
+        workspace_id: str | None = Query(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> list[PlaygroundRunRecord]:
+        return runtime.list_runs(workspace_id=workspace_id, limit=limit)
+
+    @app.get("/api/civitas/runtime/runs/{run_id}", response_model=PlaygroundRunRecord)
+    def runtime_get_run(run_id: str) -> PlaygroundRunRecord:
+        rec = runtime.get_run(run_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Runtime run '{run_id}' not found.")
+        return rec
+
+    @app.get("/api/civitas/runtime/runs/{run_id}/replay", response_model=PlaygroundRunRecord)
+    def runtime_replay_run(run_id: str) -> PlaygroundRunRecord:
+        rec = runtime.replay_run(run_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Runtime run '{run_id}' not found.")
+        return rec
+
+    @app.post("/api/civitas/runtime/runs/{run_id}/cancel")
+    def runtime_cancel_run(run_id: str) -> dict[str, Any]:
+        cancelled = runtime.cancel_run(run_id)
+        return {"run_id": run_id, "cancel_requested": cancelled}
 
     @app.get("/api/ai/status", response_model=AIRuntimeStatus)
     def ai_status() -> AIRuntimeStatus:

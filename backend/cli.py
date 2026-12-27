@@ -7,6 +7,9 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from backend.civitas.providers import benchmark_ollama_model, discover_models
+from backend.civitas.runtime import CivitasRuntimeService
+from backend.civitas.runtime_models import PlaygroundRunRequest
 from backend.civitas.service import CivitasService
 from backend.civitas.store import CivitasStore
 from backend.domain.attacks import AttackLabEngine
@@ -201,6 +204,78 @@ def _print_doctor(args: argparse.Namespace) -> int:
     return 0 if report.status != "error" else 1
 
 
+def _print_models(args: argparse.Namespace) -> int:
+    report = discover_models()
+    if args.json:
+        print(json.dumps(report.model_dump(), indent=2))
+        return 0
+    print(f"=== Civitas Model Discovery ({report.ollama_url}) ===")
+    print(f"Ollama available: {report.ollama_available}")
+    if report.ollama_error:
+        print(f"Ollama error    : {report.ollama_error}")
+    for m in report.models:
+        caps = ", ".join(m.capabilities) if m.capabilities else "none"
+        print(f"  - {m.name:<34} {m.parameter_size or '?':<6} {m.quantization or '?':<8} caps=[{caps}]")
+    print("Optional providers:")
+    for p in report.optional_providers:
+        state = "CONFIGURED" if p.configured else "NOT_CONFIGURED"
+        print(f"  - [{state:<14}] {p.provider:<18} default={p.default_model}")
+    return 0
+
+
+def _print_benchmark(args: argparse.Namespace) -> int:
+    report = benchmark_ollama_model(args.model, timeout_seconds=args.timeout)
+    if args.json:
+        print(json.dumps(report.model_dump(), indent=2))
+        return 0 if report.status != "failed" else 1
+    print(f"=== Ollama Benchmark: {report.model} ({report.status.upper()}) ===")
+    print(f"Load / Cold / Warm : {report.load_time_ms}ms / {report.cold_latency_ms}ms / {report.warm_latency_ms}ms")
+    print(f"Memory VRAM / Total: {report.memory_bytes_vram} / {report.memory_bytes_total} ({report.memory_note})")
+    print(f"Structured output  : {report.structured_output.passed}/{report.structured_output.total}")
+    print(f"Tool choice        : {report.tool_choice.passed}/{report.tool_choice.total}")
+    print(f"Concurrency (2x)   : {report.concurrency.succeeded}/{report.concurrency.concurrent_requests} in {report.concurrency.total_wall_ms}ms")
+    if report.failures:
+        print("Failures:")
+        for f in report.failures:
+            print(f"  * {f}")
+    return 0 if report.status != "failed" else 1
+
+
+def _print_playground(args: argparse.Namespace) -> int:
+    db_path = args.db or os.getenv("CIVITAS_DB_PATH") or str(Path(".civitas") / "civitas.db")
+    fictional_input = json.loads(args.input_json) if args.input_json else {}
+    store = CivitasStore(db_path=db_path)
+    try:
+        runtime = CivitasRuntimeService(store=store)
+        req = PlaygroundRunRequest(
+            execution_mode=args.mode,
+            provider=args.provider,
+            model=args.model,
+            objective=args.objective,
+            fictional_input=fictional_input,
+            preferred_tool=args.tool,
+            timeout_seconds=args.timeout,
+        )
+        rec = runtime.run_playground(req)
+        runtime.close()
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(rec.model_dump(), indent=2))
+        return 0 if rec.status in ("completed", "abstained") else 1
+    print(f"=== Civitas Playground Run {rec.run_id} ({rec.status.upper()}) ===")
+    print(f"Mode / Provider / Model : {rec.execution_mode} / {rec.provider} / {rec.actual_model or 'none'}")
+    print(f"Timing                  : total={rec.timing.total_ms}ms infer={rec.timing.inference_ms}ms tool={rec.timing.tool_ms}ms")
+    print(f"Usage (measured={rec.usage.measured}) : in={rec.usage.prompt_tokens} out={rec.usage.completion_tokens} total={rec.usage.total_tokens}")
+    if rec.final_answer:
+        print(f"Answer                  : {rec.final_answer}")
+    if rec.abstention_reason:
+        print(f"Abstained               : {rec.abstention_reason}")
+    if rec.error:
+        print(f"Error ({rec.error_code}) : {rec.error}")
+    return 0 if rec.status in ("completed", "abstained") else 1
+
+
 def _print_rehearse(args: argparse.Namespace) -> int:
     """Run normal + all attacks + 48-run comparison cleanly with zero API keys."""
     code_normal = _print_normal_run(
@@ -246,6 +321,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_doctor.add_argument("--no-ollama-probe", action="store_true", help="Skip local Ollama HTTP probe")
     p_doctor.add_argument("--json", action="store_true", help="Emit JSON output")
     p_doctor.set_defaults(func=_print_doctor)
+
+    p_models = sub.add_parser("models", help="Discover local Ollama models and optional server-side providers.")
+    p_models.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_models.set_defaults(func=_print_models)
+
+    p_bench = sub.add_parser("benchmark", help="Benchmark a local Ollama model (load, latency, memory, structured output, tool choice, concurrency).")
+    p_bench.add_argument("--model", required=True, help="Ollama model name")
+    p_bench.add_argument("--timeout", type=float, default=90.0, help="Per-request timeout seconds")
+    p_bench.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_bench.set_defaults(func=_print_benchmark)
+
+    p_pg = sub.add_parser("playground", help="Execute a standalone Civitas playground objective.")
+    p_pg.add_argument("--mode", choices=["cognitive", "computational", "hybrid"], default="computational")
+    p_pg.add_argument("--provider", choices=["ollama", "keyless", "openai", "gemini", "openai_compatible"], default="keyless")
+    p_pg.add_argument("--model", default=None)
+    p_pg.add_argument("--objective", required=True)
+    p_pg.add_argument("--tool", default=None, help="Optional preferred local tool ID")
+    p_pg.add_argument("--input-json", default=None, help="Fictional input JSON object")
+    p_pg.add_argument("--timeout", type=float, default=60.0)
+    p_pg.add_argument("--db", default=None)
+    p_pg.add_argument("--json", action="store_true")
+    p_pg.set_defaults(func=_print_playground)
 
     return parser
 
