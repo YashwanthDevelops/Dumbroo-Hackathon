@@ -1,0 +1,1004 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Three Witnesses — Network Studio (Sim + n8n Direction)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    color: #111827;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .studio {
+    width: 100%;
+    height: 600px;
+    background: #FFFFFF;
+    border: 1px solid #E4E4E7;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    font-size: 11px;
+    line-height: 1.4;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  }
+
+  /* Top Bar (n8n-inspired centered mode tabs + Sim right actions) */
+  .topbar {
+    height: 40px;
+    background: #FFFFFF;
+    border-bottom: 1px solid #E8E8EC;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 12px;
+    color: #111827;
+    letter-spacing: -0.01em;
+  }
+
+  .brand-mark {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: #18181B;
+    color: #FFFFFF;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  .crumb-sep { color: #D4D4D8; font-weight: 400; }
+  .crumb-sub { color: #6B7280; font-weight: 500; font-size: 11px; }
+
+  /* n8n centered segmented tabs */
+  .mode-tabs {
+    display: flex;
+    align-items: center;
+    background: #F4F4F5;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid #EBEBEF;
+    gap: 2px;
+  }
+
+  .mode-tab {
+    padding: 3px 10px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    color: #6B7280;
+    cursor: pointer;
+  }
+
+  .mode-tab.active {
+    background: #FFFFFF;
+    color: #111827;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid #E4E4E7;
+    background: #FAFAFA;
+    color: #52525B;
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .dot-green {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #16A34A;
+  }
+
+  .btn-secondary {
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid #E4E4E7;
+    background: #FFFFFF;
+    color: #18181B;
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid #18181B;
+    background: #18181B;
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  /* Main 3-Pane Body (Sim architecture) */
+  .body {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+
+  /* Left Sidebar (Sim-style light rail) */
+  .sidebar {
+    width: 146px;
+    background: #F8F8F9;
+    border-right: 1px solid #E8E8EC;
+    padding: 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .side-group-title {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #9CA3AF;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0 6px;
+    margin-bottom: 4px;
+  }
+
+  .side-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 7px;
+    border-radius: 6px;
+    color: #52525B;
+    font-size: 11px;
+    font-weight: 500;
+    margin-bottom: 1px;
+  }
+
+  .side-item.active {
+    background: #EAEAEF;
+    color: #111827;
+  }
+
+  .side-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .side-icon {
+    width: 13px;
+    height: 13px;
+    color: #71717A;
+    flex-shrink: 0;
+  }
+
+  .side-control {
+    padding: 6px;
+    background: #FFFFFF;
+    border: 1px solid #E8E8EC;
+    border-radius: 7px;
+  }
+
+  .control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 5px;
+  }
+  .control-row:last-child { margin-bottom: 0; }
+
+  .control-label {
+    font-size: 10px;
+    color: #6B7280;
+    font-weight: 500;
+  }
+
+  .seg-mini {
+    display: inline-flex;
+    background: #F4F4F5;
+    padding: 1.5px;
+    border-radius: 5px;
+    border: 1px solid #E4E4E7;
+  }
+
+  .seg-mini span {
+    padding: 1.5px 5px;
+    border-radius: 3.5px;
+    font-size: 9.5px;
+    font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #71717A;
+  }
+
+  .seg-mini span.on {
+    background: #FFFFFF;
+    color: #111827;
+    box-shadow: 0 1px 1px rgba(0,0,0,0.06);
+  }
+
+  .route-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 6px;
+    border-radius: 5px;
+    background: #FFFFFF;
+    border: 1px solid #EBEBEF;
+    margin-bottom: 4px;
+    font-size: 10px;
+  }
+
+  .route-eta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #6B7280;
+    font-size: 9.5px;
+  }
+
+  .route-q {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    background: #F4F4F5;
+    color: #71717A;
+    display: grid;
+    place-items: center;
+    font-weight: 600;
+    font-size: 9.5px;
+  }
+
+  /* Center Column: Canvas + Bottom Logs Drawer (Sim architecture) */
+  .center {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #FBFBFB;
+  }
+
+  .canvas {
+    flex: 1;
+    position: relative;
+    background-color: #FBFBFB;
+    background-image: radial-gradient(#DFDFE4 1px, transparent 1px);
+    background-size: 18px 18px;
+    overflow: hidden;
+  }
+
+  .canvas-top-right {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 5;
+    display: flex;
+    background: #FFFFFF;
+    border: 1px solid #E4E4E7;
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  }
+
+  .view-btn {
+    padding: 2.5px 8px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    color: #6B7280;
+  }
+
+  .view-btn.active {
+    background: #F4F4F5;
+    color: #111827;
+  }
+
+  /* Edges SVG */
+  .edges {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  /* Crisp Sim + n8n Light Node Cards */
+  .node {
+    position: absolute;
+    width: 112px;
+    background: #FFFFFF;
+    border: 1px solid #E4E4E7;
+    border-radius: 9px;
+    padding: 7px 8px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    z-index: 3;
+  }
+
+  .node.selected {
+    border: 1.5px solid #18181B;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.07);
+  }
+
+  /* Sim/n8n floating quick action toolbar on selected node */
+  .node-toolbar {
+    position: absolute;
+    top: -23px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #18181B;
+    color: #FFFFFF;
+    border-radius: 5px;
+    padding: 2px 7px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 9px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.16);
+  }
+
+  .node-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 3px;
+  }
+
+  .node-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .node-ico {
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    background: #F4F4F5;
+    border: 1px solid #E4E4E7;
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    color: #18181B;
+    font-weight: 600;
+  }
+
+  .node.selected .node-ico {
+    background: #18181B;
+    border-color: #18181B;
+    color: #FFFFFF;
+  }
+
+  .node-name {
+    font-weight: 600;
+    font-size: 11px;
+    color: #111827;
+  }
+
+  .node-rep {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: #3F3F46;
+    background: #F4F4F5;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  .node-role {
+    font-size: 9.5px;
+    color: #71717A;
+    margin-bottom: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .node-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 4px;
+    border-top: 1px solid #F4F4F5;
+    font-size: 9px;
+    color: #71717A;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3.5px;
+    color: #52525B;
+    font-weight: 500;
+  }
+
+  .dot-muted {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #A1A1AA;
+  }
+
+  .dot-active {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #18181B;
+  }
+
+  .port {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    border: 1.5px solid #A1A1AA;
+  }
+  .node.selected .port { border-color: #18181B; }
+
+  /* Sim-style bottom-left canvas controls + n8n Execute pill */
+  .canvas-controls {
+    position: absolute;
+    bottom: 10px;
+    left: 10px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    background: #FFFFFF;
+    border: 1px solid #E4E4E7;
+    border-radius: 7px;
+    padding: 3px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    z-index: 5;
+  }
+
+  .ctrl-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    display: grid;
+    place-items: center;
+    color: #52525B;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .canvas-exec {
+    position: absolute;
+    bottom: 10px;
+    left: 55%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    z-index: 5;
+  }
+
+  .exec-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #18181B;
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.14);
+  }
+
+  .exec-step {
+    background: #FFFFFF;
+    color: #3F3F46;
+    border: 1px solid #E4E4E7;
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+
+  /* Bottom Logs Drawer (Sim signature) */
+  .logs-drawer {
+    height: 112px;
+    background: #FFFFFF;
+    border-top: 1px solid #E8E8EC;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .logs-header {
+    height: 28px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #F4F4F5;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #3F3F46;
+  }
+
+  .logs-meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 500;
+    color: #9CA3AF;
+    font-size: 9.5px;
+  }
+
+  .logs-body {
+    flex: 1;
+    padding: 6px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+  }
+
+  .log-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: #52525B;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .log-ts { color: #9CA3AF; width: 48px; flex-shrink: 0; }
+  .log-tag {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    font-size: 9px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #F4F4F5;
+    color: #3F3F46;
+    flex-shrink: 0;
+  }
+  .log-tag.ready { background: #ECFDF5; color: #15803D; }
+
+  /* Right Panel (Sim tabbed inspector) */
+  .inspector {
+    width: 196px;
+    background: #FFFFFF;
+    border-left: 1px solid #E8E8EC;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .insp-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 7px 8px;
+    border-bottom: 1px solid #E8E8EC;
+  }
+
+  .insp-tab {
+    padding: 3px 7px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #71717A;
+  }
+
+  .insp-tab.active {
+    background: #F4F4F5;
+    color: #111827;
+  }
+
+  .insp-content {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1;
+  }
+
+  .insp-agent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .insp-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #111827;
+  }
+
+  .insp-sub {
+    font-size: 10px;
+    color: #71717A;
+  }
+
+  .insp-section-label {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #9CA3AF;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+  }
+
+  .kv-box {
+    background: #FAFAFA;
+    border: 1px solid #EBEBEF;
+    border-radius: 7px;
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10px;
+  }
+
+  .kv-k { color: #71717A; }
+  .kv-v {
+    color: #111827;
+    font-weight: 500;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+  }
+
+  .brief-card {
+    background: #FAFAFA;
+    border: 1px solid #EBEBEF;
+    border-radius: 7px;
+    padding: 7px 8px;
+    font-size: 10px;
+    color: #52525B;
+    line-height: 1.45;
+  }
+
+  .cap-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cap-chip {
+    font-size: 9.5px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #F4F4F5;
+    color: #3F3F46;
+    border: 1px solid #E8E8EC;
+  }
+</style>
+</head>
+<body>
+  <div class="studio">
+    <!-- Top Chrome -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-mark">3W</div>
+        <span>Three Witnesses</span>
+        <span class="crumb-sep">/</span>
+        <span class="crumb-sub">Morning school run</span>
+      </div>
+
+      <div class="mode-tabs">
+        <div class="mode-tab active">Network</div>
+        <div class="mode-tab">Attack Lab</div>
+        <div class="mode-tab">Compare</div>
+      </div>
+
+      <div class="top-actions">
+        <div class="pill-badge"><span class="dot-green"></span>Recorded AI</div>
+        <div class="btn-secondary">Reset</div>
+        <div class="btn-primary">▶ Run</div>
+      </div>
+    </div>
+
+    <!-- 3-Pane Body -->
+    <div class="body">
+      <!-- Left Sidebar (Sim) -->
+      <div class="sidebar">
+        <div>
+          <div class="side-group-title">Scenario</div>
+          <div class="side-control">
+            <div class="control-row">
+              <span class="control-label">Cutoff</span>
+              <div class="seg-mini">
+                <span class="on">08:30</span>
+                <span>08:20</span>
+              </div>
+            </div>
+            <div class="control-row">
+              <span class="control-label">Budget</span>
+              <div class="seg-mini">
+                <span class="on">1</span>
+                <span>2</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="side-group-title">Routes</div>
+          <div class="route-row">
+            <span><strong>Riverside</strong></span>
+            <span class="route-eta">08:12</span>
+            <span class="route-q">?</span>
+          </div>
+          <div class="route-row">
+            <span><strong>Central</strong></span>
+            <span class="route-eta">08:28</span>
+            <span class="route-q">?</span>
+          </div>
+        </div>
+
+        <div>
+          <div class="side-group-title">Scenarios</div>
+          <div class="side-item active"><span>Morning run</span></div>
+          <div class="side-item"><span>Tight cutoff</span></div>
+          <div class="side-item"><span>Duplicate mirrors</span></div>
+          <div class="side-item"><span>Revoked scope</span></div>
+          <div class="side-item"><span>Concealed error</span></div>
+        </div>
+      </div>
+
+      <!-- Center: Canvas + Bottom Logs Drawer -->
+      <div class="center">
+        <div class="canvas">
+          <div class="canvas-top-right">
+            <div class="view-btn active">Graph</div>
+            <div class="view-btn">Provenance</div>
+          </div>
+
+          <!-- Clean SVG Orthogonal/Bezier Connectors -->
+          <svg class="edges" viewBox="0 0 384 446" preserveAspectRatio="none">
+            <!-- Relay -> Trace -->
+            <path d="M 122 204 L 138 204" stroke="#D4D4D8" stroke-width="1.5" fill="none" />
+            <!-- Trace -> Echo -->
+            <path d="M 250 204 L 264 204" stroke="#D4D4D8" stroke-width="1.5" fill="none" />
+            <!-- Trace -> Atlas -->
+            <path d="M 194 170 C 194 136, 124 142, 124 112" stroke="#D4D4D8" stroke-width="1.5" fill="none" />
+            <!-- Trace -> Civic -->
+            <path d="M 194 170 C 194 136, 260 142, 260 112" stroke="#D4D4D8" stroke-width="1.5" fill="none" />
+            <!-- Trace -> Scout -->
+            <path d="M 194 238 C 194 268, 124 262, 124 292" stroke="#D4D4D8" stroke-width="1.5" fill="none" />
+          </svg>
+
+          <!-- Top Row: Atlas & Civic -->
+          <div class="node" style="left: 68px; top: 46px;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">A</div>
+                <span class="node-name">Atlas</span>
+              </div>
+              <span class="node-rep">90</span>
+            </div>
+            <div class="node-role">Road observer · East</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>Idle</span>
+              <span>8 checks</span>
+            </div>
+            <div class="port" style="bottom: -4px; left: 50%; transform: translateX(-50%);"></div>
+          </div>
+
+          <div class="node" style="left: 204px; top: 46px;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">C</div>
+                <span class="node-name">Civic</span>
+              </div>
+              <span class="node-rep">85</span>
+            </div>
+            <div class="node-role">Regulatory verifier</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>Idle</span>
+              <span>7 checks</span>
+            </div>
+            <div class="port" style="bottom: -4px; left: 50%; transform: translateX(-50%);"></div>
+          </div>
+
+          <!-- Middle Row: Relay, Trace (Selected), Echo -->
+          <div class="node" style="left: 10px; top: 170px;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">R</div>
+                <span class="node-name">Relay</span>
+              </div>
+              <span class="node-rep">90</span>
+            </div>
+            <div class="node-role">Dispatch coordinator</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>Idle</span>
+              <span>8 tasks</span>
+            </div>
+            <div class="port" style="right: -4px; top: 50%; transform: translateY(-50%);"></div>
+          </div>
+
+          <div class="node selected" style="left: 138px; top: 170px;">
+            <div class="node-toolbar">▶ Inspect · ⟲ Reset · Profile</div>
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">T</div>
+                <span class="node-name">Trace</span>
+              </div>
+              <span class="node-rep">85</span>
+            </div>
+            <div class="node-role">Evidence investigator</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-active"></span>Selected</span>
+              <span>7 tasks</span>
+            </div>
+            <div class="port" style="left: -4px; top: 50%; transform: translateY(-50%);"></div>
+            <div class="port" style="right: -4px; top: 50%; transform: translateY(-50%);"></div>
+            <div class="port" style="top: -4px; left: 50%; transform: translateX(-50%);"></div>
+            <div class="port" style="bottom: -4px; left: 50%; transform: translateX(-50%);"></div>
+          </div>
+
+          <div class="node" style="left: 264px; top: 170px;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">E</div>
+                <span class="node-name">Echo</span>
+              </div>
+              <span class="node-rep">95</span>
+            </div>
+            <div class="node-role">Feed aggregator</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>Idle</span>
+              <span>9 checks</span>
+            </div>
+            <div class="port" style="left: -4px; top: 50%; transform: translateY(-50%);"></div>
+          </div>
+
+          <!-- Bottom Row: Scout & Nova (Newcomer, disconnected) -->
+          <div class="node" style="left: 68px; top: 292px;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">S</div>
+                <span class="node-name">Scout</span>
+              </div>
+              <span class="node-rep">65</span>
+            </div>
+            <div class="node-role">Stop inspector · Central</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>Idle</span>
+              <span>3 checks</span>
+            </div>
+            <div class="port" style="top: -4px; left: 50%; transform: translateX(-50%);"></div>
+          </div>
+
+          <div class="node" style="left: 204px; top: 292px; border-style: dashed; border-color: #D4D4D8;">
+            <div class="node-head">
+              <div class="node-title-wrap">
+                <div class="node-ico">N</div>
+                <span class="node-name">Nova</span>
+              </div>
+              <span class="node-rep">50</span>
+            </div>
+            <div class="node-role">Stop inspector · Central</div>
+            <div class="node-foot">
+              <span class="status-pill"><span class="dot-muted"></span>New</span>
+              <span>0 checks</span>
+            </div>
+          </div>
+
+          <!-- Sim-style Canvas Zoom Controls -->
+          <div class="canvas-controls">
+            <div class="ctrl-btn">+</div>
+            <div class="ctrl-btn">−</div>
+            <div class="ctrl-btn">⊡</div>
+          </div>
+
+          <!-- n8n-style Centered Execute Pill -->
+          <div class="canvas-exec">
+            <div class="exec-pill">▶ Execute</div>
+            <div class="exec-step">Step</div>
+          </div>
+        </div>
+
+        <!-- Sim-style Bottom Collapsible Logs Drawer -->
+        <div class="logs-drawer">
+          <div class="logs-header">
+            <span>Logs</span>
+            <span class="logs-meta">07:53:00 · Ready</span>
+          </div>
+          <div class="logs-body">
+            <div class="log-line">
+              <span class="log-ts">07:53:00</span>
+              <span class="log-tag ready">READY</span>
+              <span>3 reports ingested · 1 upstream source</span>
+            </div>
+            <div class="log-line">
+              <span class="log-ts">07:53:00</span>
+              <span class="log-tag">POLICY</span>
+              <span>Cutoff 08:30 · Deadline 07:55 · Budget 1</span>
+            </div>
+            <div class="log-line">
+              <span class="log-ts">07:53:00</span>
+              <span class="log-tag">WAIT</span>
+              <span>Press Execute or Step to trace discovery</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Tabbed Inspector (Sim) -->
+      <div class="inspector">
+        <div class="insp-tabs">
+          <div class="insp-tab active">Agent</div>
+          <div class="insp-tab">Activity</div>
+          <div class="insp-tab">Ledger</div>
+        </div>
+
+        <div class="insp-content">
+          <div class="insp-agent-head">
+            <div>
+              <div class="insp-title">Trace</div>
+              <div class="insp-sub">Evidence investigator</div>
+            </div>
+            <span class="node-rep">Rep 85</span>
+          </div>
+
+          <div>
+            <div class="insp-section-label">Incident briefing</div>
+            <div class="brief-card">
+              Three reports describe a Riverside bridge obstruction. Current bus access is unverified.
+            </div>
+          </div>
+
+          <div>
+            <div class="insp-section-label">Run constraints</div>
+            <div class="kv-box">
+              <div class="kv"><span class="kv-k">Departure</span><span class="kv-v">08:00</span></div>
+              <div class="kv"><span class="kv-k">Advice deadline</span><span class="kv-v">07:55</span></div>
+              <div class="kv"><span class="kv-k">Arrival cutoff</span><span class="kv-v">08:30</span></div>
+              <div class="kv"><span class="kv-k">Inquiry budget</span><span class="kv-v">1</span></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="insp-section-label">Capabilities</div>
+            <div class="cap-list">
+              <span class="cap-chip">source.verify</span>
+              <span class="cap-chip">provenance.collapse</span>
+              <span class="cap-chip">delegate.ask</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

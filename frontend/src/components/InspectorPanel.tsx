@@ -1,0 +1,305 @@
+import { CheckCircle2, Lock, ShieldAlert, UserCheck } from "lucide-react";
+import { useNetworkStore, type InspectorTab } from "../store/useNetworkStore";
+
+const TABS: { id: InspectorTab; label: string }[] = [
+  { id: "agent", label: "Agent" },
+  { id: "activity", label: "Activity" },
+  { id: "ledger", label: "Ledger" },
+];
+
+export function InspectorPanel() {
+  const { run, envelopes, selectedAgentId, inspectorTab, setInspectorTab } =
+    useNetworkStore();
+
+  const agent = run?.agents.find((a) => a.id === selectedAgentId) ?? run?.agents[0];
+  const rec = run?.recommendation;
+
+  return (
+    <aside className="flex w-72 shrink-0 flex-col border-l border-[#E8E8EC] bg-white">
+      {/* Tabs */}
+      <div className="flex items-center gap-1 border-b border-[#E8E8EC] px-2.5 py-2">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setInspectorTab(t.id)}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              inspectorTab === t.id
+                ? "bg-[#F4F4F5] text-[#111827]"
+                : "text-[#71717A] hover:text-[#111827]"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Content */}
+      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto p-3 text-xs">
+        {inspectorTab === "agent" && agent && (
+          <>
+            {/* Agent header */}
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-semibold text-[#111827]">
+                  {agent.name}
+                </div>
+                <div className="text-[11px] text-[#71717A]">
+                  {agent.role} · Rep {agent.standing}
+                </div>
+              </div>
+              <span className="rounded-full border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#3F3F46]">
+                {agent.id}
+              </span>
+            </div>
+
+            {/* Decision card */}
+            {rec && (
+              <div
+                className={`rounded-lg border p-2.5 ${
+                  rec.disposition === "recommend"
+                    ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]"
+                    : rec.disposition === "stopped"
+                      ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+                      : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+                }`}
+              >
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold">
+                  {rec.disposition === "recommend" ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#15803D]" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {rec.disposition === "recommend"
+                      ? `Recommend ${rec.route_name} (${rec.predicted_eta})`
+                      : rec.disposition === "stopped"
+                        ? "Stopped by Coordinator"
+                        : "Escalate to Coordinator"}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed">{rec.summary}</p>
+              </div>
+            )}
+
+            {/* Run Summary */}
+            {run && (
+              <div>
+                <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                  Profile &amp; Ownership
+                </div>
+                <div className="flex flex-col gap-1.5 rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2.5 text-[11px]">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#71717A]">Agent owner</span>
+                    <span className="truncate font-medium text-[#111827]">
+                      {agent.owner}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#71717A]">Availability</span>
+                    <span className="font-mono font-semibold text-[#111827]">
+                      {agent.available ? `Online (${agent.response_minutes}m)` : "Offline"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#71717A]">Verified checks</span>
+                    <span className="font-mono font-semibold text-[#111827]">
+                      {agent.completed_checks}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Capabilities */}
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                Capabilities
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {agent.capabilities.map((cap) => (
+                  <span
+                    key={cap}
+                    className="rounded border border-[#E0E7FF] bg-[#EEF2FF] px-1.5 py-0.5 text-[10px] font-medium text-[#4338CA]"
+                  >
+                    {cap}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Live Permissions */}
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                Live Permissions
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {agent.permissions.map((perm) => (
+                  <span
+                    key={perm}
+                    className="inline-flex items-center gap-1 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#3F3F46]"
+                  >
+                    <Lock className="h-2.5 w-2.5 text-[#71717A]" />
+                    {perm}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Collaboration History */}
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                Verified History
+              </div>
+              {agent.history.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#E4E4E7] p-2 text-[11px] text-[#71717A]">
+                  Newcomer — no prior collaborations yet.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {agent.history.map((h) => (
+                    <div
+                      key={`${h.run_id}-${h.timestamp}`}
+                      className="rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2 text-[10.5px]"
+                    >
+                      <div className="font-medium text-[#111827]">{h.task}</div>
+                      <div className="mt-0.5 text-[#059669]">{h.outcome}</div>
+                      <div className="mt-0.5 font-mono text-[9.5px] text-[#9CA3AF]">
+                        {h.run_id} · {h.timestamp}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {inspectorTab === "activity" && run && (
+          <>
+            {/* AI Trace */}
+            {run.ai_trace && (
+              <div>
+                <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                  AI Interpretation ({run.ai_trace.mode})
+                </div>
+                <div className="rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2.5 text-[11px]">
+                  <div className="font-medium text-[#111827]">
+                    {run.ai_trace.interpretation}
+                  </div>
+                  <div className="mt-1.5 text-[10.5px] text-[#52525B]">
+                    <strong>Proposal:</strong> {run.ai_trace.proposed_followup}
+                  </div>
+                  <div className="mt-1 text-[10px] text-[#059669]">
+                    {run.ai_trace.policy_validation}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Candidate Evaluations */}
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                Partner Discovery ({run.candidates.length})
+              </div>
+              {run.candidates.length === 0 ? (
+                <div className="text-[11px] text-[#71717A]">
+                  Execute or step the run to inspect autonomous partner selection.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {run.candidates.map((c) => (
+                    <div
+                      key={c.agent_id}
+                      className={`rounded-lg border p-2 text-[11px] ${
+                        c.selected
+                          ? "border-[#BBF7D0] bg-[#F0FDF4]"
+                          : "border-[#EBEBEF] bg-[#FAFAFA]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#111827]">
+                          {c.agent_name}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#52525B]">
+                          Rep {c.standing} · {c.selected ? "SELECTED" : c.eligible ? "BACKUP" : "SKIPPED"}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10.5px] text-[#52525B]">
+                        {c.reason}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Signed Envelopes */}
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                HMAC-SHA256 Envelopes ({envelopes.length})
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {envelopes.map((env) => (
+                  <div
+                    key={env.message_id}
+                    className="rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2 font-mono text-[10px]"
+                  >
+                    <div className="flex items-center justify-between text-[#111827]">
+                      <span>
+                        {env.sender_id} → {env.recipient_id}
+                      </span>
+                      <span className="text-[#059669]">HMAC ✓</span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[#71717A]">
+                      sig: {env.signature.slice(0, 20)}…
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {inspectorTab === "ledger" && run && (
+          <div>
+            <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+              Append-Only Capability Ledger
+            </div>
+            {run.ledger.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#E4E4E7] p-3 text-[11px] text-[#71717A]">
+                No standing changes recorded yet. Standing is awarded (+5) once per
+                independently verified obligation.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {run.ledger.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-2.5 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
+                        <UserCheck className="h-3.5 w-3.5" />
+                        {entry.agent_id}
+                      </span>
+                      <span className="font-mono font-bold text-[#059669]">
+                        {entry.before} → {entry.after} (+{entry.delta})
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[10.5px] text-[#166534]">
+                      {entry.reason}
+                    </div>
+                    <div className="mt-1 font-mono text-[9.5px] text-[#4D7C0F]">
+                      {entry.id} · {entry.capability} · {entry.timestamp}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

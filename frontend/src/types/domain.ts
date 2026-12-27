@@ -1,0 +1,222 @@
+export type RunStatus =
+  | "ready"
+  | "interpreting"
+  | "investigating"
+  | "discovering"
+  | "awaiting_response"
+  | "verifying"
+  | "reassessing"
+  | "recommended"
+  | "escalated"
+  | "stopped"
+  | "failed";
+
+export interface CollaborationRecord {
+  run_id: string;
+  partner_id: string;
+  task: string;
+  outcome: string;
+  timestamp: string;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  owner: string;
+  capabilities: string[];
+  permissions: string[];
+  coverage_segments: string[];
+  coverage_directions: string[];
+  coverage_kinds: string[];
+  available: boolean;
+  response_minutes: number;
+  standing: number;
+  completed_checks: number;
+  is_newcomer: boolean;
+  is_mirror_only: boolean;
+  category_color: string;
+  history: CollaborationRecord[];
+}
+
+export interface SignedEnvelope {
+  message_id: string;
+  run_id: string;
+  sender_id: string;
+  recipient_id: string;
+  obligation_id: string | null;
+  nonce: string;
+  payload: Record<string, unknown>;
+  payload_hash: string;
+  signature: string;
+}
+
+export interface Observation {
+  id: string;
+  source_agent_id: string;
+  segment: string;
+  direction: string;
+  kind: "physical_obstruction" | "bus_authorization" | "stop_clearance";
+  status: "clear" | "blocked" | "restricted" | "uncertain";
+  observed_at: string;
+  expires_at: string | null;
+  vehicle_classes: string[];
+  text: string;
+  origin_id: string | null;
+  derived_from_id: string | null;
+  authoritative: boolean;
+}
+
+export interface Report {
+  id: string;
+  reporter_id: string;
+  reported_at: string;
+  observation_id: string | null;
+  derived_from_report_id: string | null;
+  origin_id: string | null;
+  text: string;
+}
+
+export interface RouteCondition {
+  id: string;
+  route_id: string;
+  segment: string;
+  direction: string;
+  kind: "physical_obstruction" | "bus_authorization" | "stop_clearance";
+  vehicle_class: string;
+  window_start: string;
+  window_end: string;
+  max_age_minutes: number;
+  requires_authority: boolean;
+  status: "supported" | "ruled_out" | "unresolved";
+  supporting_observation_id: string | null;
+  reason: string;
+}
+
+export interface RouteOption {
+  id: string;
+  name: string;
+  travel_minutes: number;
+  eta: string;
+  stops: string[];
+  crossing_window: string | null;
+  conditions: RouteCondition[];
+  eligible: boolean;
+  exclusion_reason: string | null;
+}
+
+export interface Obligation {
+  id: string;
+  run_id: string;
+  issuer_id: string;
+  provider_id: string;
+  condition_ids: string[];
+  segment: string;
+  direction: string;
+  kind: string;
+  deadline: string;
+  status: "open" | "accepted" | "rejected" | "cancelled" | "timed_out";
+}
+
+export interface LedgerEntry {
+  id: string;
+  run_id: string;
+  agent_id: string;
+  capability: string;
+  before: number;
+  after: number;
+  delta: number;
+  reason: string;
+  obligation_id: string | null;
+  timestamp: string;
+}
+
+export interface RunEvent {
+  seq: number;
+  run_id: string;
+  timestamp: string;
+  type: string;
+  actor: string;
+  target: string | null;
+  title: string;
+  detail: string;
+  data: Record<string, unknown>;
+}
+
+export interface CandidateEvaluation {
+  agent_id: string;
+  agent_name: string;
+  standing: number;
+  eligible: boolean;
+  selected: boolean;
+  resolves_conditions: string[];
+  reason: string;
+}
+
+export interface Recommendation {
+  disposition: "recommend" | "escalate" | "stopped" | "failed";
+  route_id: string | null;
+  route_name: string | null;
+  predicted_eta: string | null;
+  valid_until: string;
+  summary: string;
+  reasons_alternatives_lost: string[];
+  unresolved_facts: string[];
+  next_useful_check: string | null;
+  superseded: boolean;
+  superseded_reason: string | null;
+}
+
+export interface AITrace {
+  mode: "recorded" | "live" | "fallback";
+  model: string;
+  prompt_version: string;
+  input_summary: string;
+  interpretation: string;
+  proposed_followup: string;
+  policy_validation: string;
+}
+
+export interface ProvenanceSummary {
+  total_reports: number;
+  distinct_origins: number;
+  qualifying_observations: number;
+  mirror_groups: Record<string, string[]>;
+  cyclic_or_missing_reports: string[];
+}
+
+export interface RunState {
+  run_id: string;
+  scenario_id: string;
+  scenario_name: string;
+  status: RunStatus;
+  current_time: string;
+  departure_time: string;
+  advice_deadline: string;
+  arrival_cutoff: string;
+  inquiry_budget: number;
+  inquiries_used: number;
+  routes: RouteOption[];
+  agents: AgentProfile[];
+  reports: Report[];
+  observations: Observation[];
+  provenance: ProvenanceSummary | null;
+  obligations: Obligation[];
+  candidates: CandidateEvaluation[];
+  events: RunEvent[];
+  ledger: LedgerEntry[];
+  recommendation: Recommendation | null;
+  superseded_recommendations: Recommendation[];
+  ai_trace: AITrace | null;
+  pending_obligation_id: string | null;
+  error_message: string | null;
+  stop_requested: boolean;
+}
+
+export interface ScenarioMeta {
+  id: string;
+  name: string;
+  description: string;
+  arrival_cutoff: string;
+  inquiry_budget: number;
+}
