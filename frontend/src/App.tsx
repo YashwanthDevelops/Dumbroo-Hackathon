@@ -4,6 +4,7 @@ import { ScenarioSidebar } from "./components/ScenarioSidebar";
 import { NetworkCanvas } from "./components/NetworkCanvas";
 import { LogsDrawer } from "./components/LogsDrawer";
 import { InspectorPanel } from "./components/InspectorPanel";
+import { AttackLabWorkspace } from "./components/AttackLabWorkspace";
 import { useNetworkStore } from "./store/useNetworkStore";
 
 export function App() {
@@ -32,16 +33,16 @@ export function App() {
           </main>
           <InspectorPanel />
         </div>
+      ) : activeMode === "attack" ? (
+        <AttackLabWorkspace />
       ) : (
         <div className="grid flex-1 place-items-center bg-[#FAFAFB] p-8">
           <div className="max-w-md rounded-xl border border-[#E4E4E7] bg-white p-6 text-center shadow-xs">
             <h2 className="text-sm font-semibold text-[#111827]">
-              {activeMode === "attack" ? "Attack Lab" : "Comparison Workbench"}
+              Comparison Workbench
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">
-              {activeMode === "attack"
-                ? "Scheduled for Issue #6 (impersonation, Sybil self-praise, false completion, and legitimate controls)."
-                : "Scheduled for Issue #7 (6 strategies × 8 scenarios controlled comparison matrix)."}
+              Scheduled for Issue #7 (6 strategies × 8 scenarios controlled comparison matrix).
             </p>
           </div>
         </div>

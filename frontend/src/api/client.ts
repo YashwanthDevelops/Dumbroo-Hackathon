@@ -1,4 +1,7 @@
 import type {
+  AttackCaseSnapshot,
+  AttackExecutionResult,
+  AttackSuiteReport,
   EvaluationReport,
   LedgerEntry,
   Observation,
@@ -111,4 +114,17 @@ export const api = {
     jsonFetch<{ run_id: string; read_only: boolean; events: RunEvent[]; ledger: LedgerEntry[] }>(
       `/runs/${runId}/replay`,
     ),
+  listAttacks: () => jsonFetch<AttackCaseSnapshot[]>("/attacks"),
+  runAttack: (caseId: string) =>
+    jsonFetch<AttackExecutionResult>(`/attacks/${caseId}/run`, {
+      method: "POST",
+    }),
+  resetAttack: (caseId: string) =>
+    jsonFetch<AttackCaseSnapshot>(`/attacks/${caseId}/reset`, {
+      method: "POST",
+    }),
+  runAllAttacks: () =>
+    jsonFetch<AttackSuiteReport>("/attacks/run-all", { method: "POST" }),
+  resetAllAttacks: () =>
+    jsonFetch<AttackCaseSnapshot[]>("/attacks/reset", { method: "POST" }),
 };

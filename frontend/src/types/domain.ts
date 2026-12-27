@@ -271,3 +271,83 @@ export interface ScenarioMeta {
   combined_riverside_provider?: boolean;
   concealed_common_error?: boolean;
 }
+
+export type AttackCategory = "attack" | "uncertainty" | "control";
+export type AttackGroup = "impersonation" | "sybil_praise" | "false_completion";
+export type DefenseVerdict = "passed" | "failed" | "error";
+export type CheckStatus = "pass" | "fail" | "blocked" | "info";
+
+export interface AttackCheckStep {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail: string;
+}
+
+export interface ReputationDiff {
+  agent_id: string;
+  agent_name: string;
+  role: string;
+  owner: string;
+  before: number;
+  after: number;
+  delta: number;
+  reason: string;
+}
+
+export interface AttackCaseMeta {
+  id: string;
+  title: string;
+  short_label: string;
+  category: AttackCategory;
+  group: AttackGroup;
+  acceptance_ref: string;
+  summary: string;
+  expected_outcome: string;
+}
+
+export interface AttackExecutionResult {
+  case_id: string;
+  run_id: string;
+  title: string;
+  category: AttackCategory;
+  group: AttackGroup;
+  acceptance_ref: string;
+  verdict: DefenseVerdict;
+  verdict_reason: string;
+  attribution_status: "attributed" | "unattributed" | "not_applicable";
+  offender_id: string | null;
+  authority_transferred: boolean;
+  credit_awarded: number;
+  penalty_applied: number;
+  selection_before: string | null;
+  selection_after: string | null;
+  checks: AttackCheckStep[];
+  input_payload: Record<string, unknown>;
+  output_summary: Record<string, unknown>;
+  reputation_diffs: ReputationDiff[];
+  ledger_entries: LedgerEntry[];
+  envelopes: SignedEnvelope[];
+  invariants: Record<string, boolean>;
+  error_message: string | null;
+}
+
+export interface AttackCaseSnapshot {
+  meta: AttackCaseMeta;
+  last_result: AttackExecutionResult | null;
+}
+
+export interface AttackSuiteReport {
+  total: number;
+  passed: number;
+  failed: number;
+  error: number;
+  attacks_passed: number;
+  attacks_total: number;
+  controls_passed: number;
+  controls_total: number;
+  uncertainty_passed: number;
+  uncertainty_total: number;
+  all_passed: boolean;
+  results: AttackExecutionResult[];
+}
