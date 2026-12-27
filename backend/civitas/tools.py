@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import csv
+import heapq
 import io
 import operator
 import re
@@ -68,6 +69,13 @@ PLAYGROUND_TOOLS: tuple[PlaygroundToolDefinition, ...] = (
                 "cutoff_minute": {"type": "integer"},
             },
         },
+        offline_capable=True,
+    ),
+    PlaygroundToolDefinition(
+        id="school_plan_compute",
+        label="School Continuity Planner",
+        description="Combine fictional attendance, policy, flood, fleet, and road inputs into a sourced school-level plan for human review.",
+        input_schema={"type": "object", "properties": {"scenario": {"type": "object"}}, "required": ["scenario"]},
         offline_capable=True,
     ),
     PlaygroundToolDefinition(
@@ -350,6 +358,7 @@ def _run_route_compute(args: dict[str, Any], fictional_input: dict[str, Any]) ->
     closed_set = {str(c).lower() for c in closed_raw}
     departure_min = int(args.get("departure_minute") or fictional_input.get("departure_minute") or 480)
     cutoff_min = args.get("cutoff_minute") or fictional_input.get("cutoff_minute")
+    vehicle_type = str(args.get("vehicle_type") or fictional_input.get("vehicle_type") or "bus")
 
     adj: dict[str, list[tuple[str, int, str]]] = {}
     for e in edges:
@@ -357,6 +366,9 @@ def _run_route_compute(args: dict[str, Any], fictional_input: dict[str, Any]) ->
             continue
         label = str(e.get("label") or f"{e.get('from')}->{e.get('to')}")
         if label.lower() in closed_set or f"{e.get('from')}->{e.get('to')}".lower() in closed_set:
+            continue
+        allowed_vehicles = e.get("allowed_vehicles")
+        if isinstance(allowed_vehicles, list) and vehicle_type not in allowed_vehicles:
             continue
         u = str(e.get("from"))
         v = str(e.get("to"))
@@ -403,7 +415,176 @@ def _run_route_compute(args: dict[str, Any], fictional_input: dict[str, Any]) ->
         "eta_clock": f"{eta_min // 60:02d}:{eta_min % 60:02d}",
         "cutoff_minute": int(cutoff_min) if cutoff_min is not None else None,
         "meets_cutoff": meets_cutoff,
+        "vehicle_type": vehicle_type,
         "closed_edges": list(closed_raw),
+    }
+
+
+def _shortest_school_route(
+    start: str, goal: str, edges: list[dict[str, Any]], vehicle_type: str, closed_roads: set[str]
+) -> tuple[list[str], list[str], int] | None:
+    adjacency: dict[str, list[tuple[str, int, str]]] = {}
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        label = str(edge.get("label") or edge.get("id") or "unnamed road")
+        if label.lower() in closed_roads or str(edge.get("id", "")).lower() in closed_roads:
+            continue
+        allowed = edge.get("allowed_vehicles")
+        if isinstance(allowed, list) and vehicle_type not in allowed:
+            continue
+        origin, destination = str(edge.get("from") or ""), str(edge.get("to") or "")
+        try:
+            minutes = int(edge.get("minutes", 0))
+        except (TypeError, ValueError):
+            continue
+        if origin and destination and minutes > 0:
+            adjacency.setdefault(origin, []).append((destination, minutes, label))
+    queue: list[tuple[int, str, list[str], list[str]]] = [(0, start, [start], [])]
+    best: dict[str, int] = {start: 0}
+    while queue:
+        minutes, node, path, road_names = heapq.heappop(queue)
+        if node == goal:
+            return path, road_names, minutes
+        if minutes > best.get(node, minutes):
+            continue
+        for destination, edge_minutes, label in adjacency.get(node, []):
+            total = minutes + edge_minutes
+            if total < best.get(destination, 10**9):
+                best[destination] = total
+                heapq.heappush(queue, (total, destination, [*path, destination], [*road_names, label]))
+    return None
+
+
+def _run_school_plan_compute(args: dict[str, Any], fictional_input: dict[str, Any]) -> dict[str, Any]:
+    scenario = args.get("scenario") or fictional_input.get("school_scenario")
+    if not isinstance(scenario, dict):
+        raise ValueError("school_plan_compute requires a fictional scenario object.")
+    schools = [item for item in scenario.get("schools", []) if isinstance(item, dict)]
+    policies = [item for item in scenario.get("policies", []) if isinstance(item, dict)]
+    flood_reports = [item for item in scenario.get("flood_reports", []) if isinstance(item, dict)]
+    vehicles = [item for item in scenario.get("vehicles", []) if isinstance(item, dict)]
+    roads = [item for item in scenario.get("roads", []) if isinstance(item, dict)]
+    if not schools or not roads:
+        raise ValueError("school_plan_compute requires at least one school and one road edge.")
+    try:
+        departure_minute = int(scenario.get("departure_minute", 480))
+        cutoff_minute = int(scenario.get("arrival_cutoff", 510))
+        attendance_threshold = float(scenario.get("minimum_attendance_pct", 90))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("School plan time and attendance thresholds must be numeric.") from exc
+
+    closed_roads = {
+        str(report.get("road", "")).lower()
+        for report in flood_reports
+        if str(report.get("status", "")).lower() == "closed" and report.get("fresh") is True
+    }
+    policy_closed_roads: set[str] = set()
+    cleared_roads = {str(road).lower() for road in scenario.get("cleared_roads", [])}
+    authorized_roads = {str(road).lower() for road in scenario.get("authorized_crossings", [])}
+    for policy in policies:
+        policy_closed_roads.update(str(road).lower() for road in policy.get("closed_roads", []))
+        if policy.get("requires_clearance"):
+            for road in policy.get("restricted_roads", []):
+                if str(road).lower() not in cleared_roads:
+                    policy_closed_roads.add(str(road).lower())
+        if policy.get("requires_authorization"):
+            for road in policy.get("restricted_roads", []):
+                if str(road).lower() not in authorized_roads:
+                    policy_closed_roads.add(str(road).lower())
+    closed_roads.update(policy_closed_roads)
+    policy_ids = [str(item["id"]) for item in policies if item.get("id")]
+    flood_ids = [str(item["id"]) for item in flood_reports if item.get("id")]
+    available_vehicles = sorted(
+        (item for item in vehicles if item.get("available") is True),
+        key=lambda item: str(item.get("id", "")),
+    )
+    used_vehicle_ids: set[str] = set()
+    school_plans: list[dict[str, Any]] = []
+    unresolved: list[str] = []
+    provider_challenges: list[dict[str, Any]] = []
+    ordered_schools = sorted(
+        schools, key=lambda item: (float(item.get("attendance_pct", 100)), str(item.get("id", "")))
+    )
+    for school in ordered_schools:
+        school_id = str(school.get("id") or school.get("name") or "school")
+        school_name = str(school.get("name") or school_id)
+        location = str(school.get("location") or school_name)
+        try:
+            students_affected = int(school.get("students_affected", 0))
+            attendance = float(school.get("attendance_pct", 100))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"School '{school_name}' has invalid attendance or affected-student data.") from exc
+        vehicle = next(
+            (
+                item for item in available_vehicles
+                if str(item.get("id", "")) not in used_vehicle_ids
+                and int(item.get("capacity", 0)) >= students_affected
+            ),
+            None,
+        )
+        route = (
+            _shortest_school_route(
+                str(scenario.get("depot", "Depot")), location, roads,
+                str(vehicle.get("type", "bus")), closed_roads,
+            ) if vehicle is not None else None
+        )
+        arrival = departure_minute + route[2] if route else None
+        if vehicle is None:
+            unresolved.append(f"{school_name}: no available vehicle has capacity for {students_affected} students.")
+        elif route is None:
+            unresolved.append(f"{school_name}: no route is feasible for {vehicle.get('type')} with current flood closures.")
+        elif arrival is not None and arrival > cutoff_minute:
+            unresolved.append(f"{school_name}: fastest route arrives after the stated cutoff.")
+        usable = vehicle is not None and route is not None and arrival is not None and arrival <= cutoff_minute
+        if usable and vehicle is not None:
+            used_vehicle_ids.add(str(vehicle.get("id", "")))
+        school_plan = {
+                "school_id": school_id,
+                "school": school_name,
+                "students_affected": students_affected,
+                "attendance_pct": attendance,
+                "attendance_action": "operator_review" if attendance < attendance_threshold else "monitor",
+                "recommended_vehicle": str(vehicle.get("id")) if usable and vehicle else None,
+                "recommended_route": (
+                    {"nodes": route[0], "roads": route[1], "travel_minutes": route[2], "arrival_minute": arrival}
+                    if usable and route else None
+                ),
+                "source_ids": [school_id, *policy_ids, *flood_ids, *[str(edge["id"]) for edge in roads if edge.get("id")]],
+                "unresolved_questions": [question for question in unresolved if school_name in question],
+            }
+        school_plans.append(school_plan)
+        for submission in scenario.get("provider_submissions", []):
+            if not isinstance(submission, dict) or submission.get("school_id") != school_id:
+                continue
+            proposed_roads = submission.get("roads") if isinstance(submission.get("roads"), list) else []
+            actual_roads = (school_plan["recommended_route"] or {}).get("roads", [])
+            if proposed_roads != actual_roads:
+                provider_challenges.append(
+                    {
+                        "provider_id": str(submission.get("provider_id", "unknown-provider")),
+                        "school_id": school_id,
+                        "submitted_roads": proposed_roads,
+                        "verified_roads": actual_roads,
+                        "reason": "Submitted route conflicts with current flood, vehicle, policy, or cutoff evidence.",
+                        "action_required": "Replace the provider and rerun this assignment before accepting its submission.",
+                    }
+                )
+    if not policies:
+        unresolved.append("Policy restrictions were not supplied; a human must verify authorization before any decision.")
+    return {
+        "schools": school_plans,
+        "policy_sources": policy_ids,
+        "policy_restricted_roads": sorted(policy_closed_roads),
+        "flood_sources": flood_ids,
+        "challenged_submissions": provider_challenges,
+        "unresolved_questions": unresolved,
+        "human_decisions_required": [
+            "A human coordinator must approve this plan and resolve listed evidence gaps.",
+            "No vehicle dispatch or contact is authorized by this computation.",
+        ],
+        "dispatch_authorized": False,
+        "fictional_inputs_only": True,
     }
 
 
@@ -486,6 +667,8 @@ def execute_local_tool(
         return _run_doc_search(arguments, fi, approved_collections)
     if tool_name == "route_compute":
         return _run_route_compute(arguments, fi)
+    if tool_name == "school_plan_compute":
+        return _run_school_plan_compute(arguments, fi)
     if tool_name == "evidence_verify":
         return _run_evidence_verify(arguments, fi)
     if tool_name == "provenance_trace":

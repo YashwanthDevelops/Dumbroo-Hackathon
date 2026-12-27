@@ -221,7 +221,7 @@ def _fictional_education_seed_specs() -> list[dict[str, Any]]:
                     "mission-coordination": CapabilityHistory(completed=4, verified=4, rejected=0)
                 },
             ),
-            "approved_tools": ["provenance_trace", "route_compute"],
+            "approved_tools": ["provenance_trace", "route_compute", "school_plan_compute"],
             "approved_knowledge_collections": ["district_policies_fictional"],
             "availability": "available",
         },
@@ -486,6 +486,19 @@ class CivitasService:
                     self._seed_workspace_agents(ws.workspace_id, _fictional_education_seed_specs(), "Fictional Education Sample")
                 elif ws.kind == "judge":
                     self._seed_workspace_agents(ws.workspace_id, _judge_seed_specs(), "Resettable Judge Sandbox")
+            elif ws.kind == "fictional_education":
+                # Add newly approved deterministic capabilities to the built-in sample owner
+                # without changing user-created agents or other existing permissions.
+                relay = self._store.get_agent("agt_edu_relay")
+                if relay is not None and relay.is_sample and "school_plan_compute" not in relay.approved_tools:
+                    self._store.save_agent(
+                        relay.model_copy(
+                            update={
+                                "approved_tools": [*relay.approved_tools, "school_plan_compute"],
+                                "updated_at": _utc_now(),
+                            }
+                        )
+                    )
 
     def _seed_workspace_agents(
         self, workspace_id: str, specs: list[dict[str, Any]], sample_label: str

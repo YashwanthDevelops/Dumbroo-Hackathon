@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,14 @@ from backend.civitas.models import (
 )
 
 
+def _serialized(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class CivitasStore:
     """SQLite persistence layer for Civitas workspaces, agents, secrets, and replay nonces.
 
@@ -26,11 +36,13 @@ class CivitasStore:
     SCHEMA_VERSION = 1
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self._lock = threading.RLock()
         self._db_path = str(db_path)
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000;")
         self._conn.execute("PRAGMA foreign_keys = ON;")
         self._init_schema()
 
@@ -115,6 +127,7 @@ class CivitasStore:
         )
         self._conn.commit()
 
+    @_serialized
     def check_writable(self) -> tuple[bool, str]:
         try:
             self._conn.execute(
@@ -128,6 +141,7 @@ class CivitasStore:
     # ------------------------------------------------------------------
     # Workspaces
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_workspace(self, row: sqlite3.Row) -> WorkspaceRecord:
         count_row = self._conn.execute(
             "SELECT COUNT(*) AS cnt FROM civitas_agents WHERE workspace_id = ?",
@@ -147,6 +161,7 @@ class CivitasStore:
             updated_at=row["updated_at"],
         )
 
+    @_serialized
     def upsert_workspace(self, ws: WorkspaceRecord) -> WorkspaceRecord:
         self._conn.execute(
             """
@@ -182,6 +197,7 @@ class CivitasStore:
         assert loaded is not None
         return loaded
 
+    @_serialized
     def get_workspace(self, workspace_id: str) -> WorkspaceRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_workspaces WHERE workspace_id = ?",
@@ -191,12 +207,14 @@ class CivitasStore:
             return None
         return self._row_to_workspace(row)
 
+    @_serialized
     def list_workspaces(self) -> list[WorkspaceRecord]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_workspaces ORDER BY created_at ASC, workspace_id ASC"
         ).fetchall()
         return [self._row_to_workspace(r) for r in rows]
 
+    @_serialized
     def clear_workspace_agents(self, workspace_id: str) -> None:
         self._conn.execute(
             "DELETE FROM civitas_seen_nonces WHERE workspace_id = ?",
@@ -211,6 +229,7 @@ class CivitasStore:
     # ------------------------------------------------------------------
     # Agents & secrets
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_agent(self, row: sqlite3.Row) -> AgentRecord:
         return AgentRecord(
             agent_id=row["agent_id"],
@@ -246,6 +265,7 @@ class CivitasStore:
             updated_at=row["updated_at"],
         )
 
+    @_serialized
     def save_agent(self, agent: AgentRecord, secret_bytes: bytes | None = None) -> AgentRecord:
         self._conn.execute(
             """
@@ -313,6 +333,7 @@ class CivitasStore:
         assert loaded is not None
         return loaded
 
+    @_serialized
     def get_agent(self, agent_id: str) -> AgentRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_agents WHERE agent_id = ?",
@@ -322,6 +343,7 @@ class CivitasStore:
             return None
         return self._row_to_agent(row)
 
+    @_serialized
     def get_agent_by_handle(self, workspace_id: str, handle: str) -> AgentRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_agents WHERE workspace_id = ? AND lower(handle) = lower(?)",
@@ -331,6 +353,7 @@ class CivitasStore:
             return None
         return self._row_to_agent(row)
 
+    @_serialized
     def get_agent_secret(self, agent_id: str) -> bytes | None:
         row = self._conn.execute(
             "SELECT hmac_secret_hex FROM civitas_agent_secrets WHERE agent_id = ?",
@@ -340,6 +363,7 @@ class CivitasStore:
             return None
         return bytes.fromhex(row["hmac_secret_hex"])
 
+    @_serialized
     def list_agents(self, workspace_id: str | None = None) -> list[AgentRecord]:
         if workspace_id:
             rows = self._conn.execute(
@@ -352,6 +376,7 @@ class CivitasStore:
             ).fetchall()
         return [self._row_to_agent(r) for r in rows]
 
+    @_serialized
     def has_seen_nonce(self, workspace_id: str, agent_id: str, nonce: str, message_id: str) -> bool:
         row = self._conn.execute(
             """
@@ -364,6 +389,7 @@ class CivitasStore:
         ).fetchone()
         return row is not None
 
+    @_serialized
     def record_nonce(
         self, workspace_id: str, agent_id: str, nonce: str, message_id: str, recorded_at: str
     ) -> None:
@@ -376,6 +402,7 @@ class CivitasStore:
         )
         self._conn.commit()
 
+    @_serialized
     def stats(self) -> dict[str, Any]:
         ws_cnt = self._conn.execute("SELECT COUNT(*) AS c FROM civitas_workspaces").fetchone()["c"]
         ag_cnt = self._conn.execute("SELECT COUNT(*) AS c FROM civitas_agents").fetchone()["c"]
@@ -391,5 +418,6 @@ class CivitasStore:
     def fingerprint_for_secret(secret_bytes: bytes) -> str:
         return hashlib.sha256(secret_bytes).hexdigest()[:16]
 
+    @_serialized
     def close(self) -> None:
         self._conn.close()

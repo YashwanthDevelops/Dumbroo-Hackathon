@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,17 +27,27 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _serialized(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class CivitasMissionStore:
     """SQLite persistence for persistent mission chat threads, assignments, proposals,
     typed agent inboxes, ordered events, and temporary specialist lifecycle metadata.
     """
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self._lock = threading.RLock()
         self._db_path = str(db_path)
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000;")
         self._conn.execute("PRAGMA foreign_keys = ON;")
         self._init_schema()
 
@@ -232,6 +244,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Missions
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_mission(self, row: sqlite3.Row) -> MissionRecord:
         return MissionRecord(
             mission_id=row["mission_id"],
@@ -261,6 +274,7 @@ class CivitasMissionStore:
             updated_at=row["updated_at"],
         )
 
+    @_serialized
     def save_mission(self, m: MissionRecord) -> MissionRecord:
         self._conn.execute(
             """
@@ -290,6 +304,7 @@ class CivitasMissionStore:
                 branch_of_mission_id = excluded.branch_of_mission_id,
                 excluded_agent_ids_json = excluded.excluded_agent_ids_json,
                 updated_at = excluded.updated_at
+            WHERE civitas_missions.status != 'stopped' OR excluded.status = 'stopped'
             """,
             (
                 m.mission_id,
@@ -321,6 +336,7 @@ class CivitasMissionStore:
         assert loaded is not None
         return loaded
 
+    @_serialized
     def get_mission(self, mission_id: str) -> MissionRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_missions WHERE mission_id = ?",
@@ -328,6 +344,7 @@ class CivitasMissionStore:
         ).fetchone()
         return self._row_to_mission(row) if row else None
 
+    @_serialized
     def list_missions(self, workspace_id: str | None = None) -> list[MissionRecord]:
         if workspace_id:
             rows = self._conn.execute(
@@ -343,6 +360,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Attachments
     # ------------------------------------------------------------------
+    @_serialized
     def save_attachment(self, att: MissionAttachment) -> MissionAttachment:
         self._conn.execute(
             """
@@ -367,6 +385,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return att
 
+    @_serialized
     def list_attachments(self, mission_id: str) -> list[MissionAttachment]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_attachments WHERE mission_id = ? ORDER BY created_at ASC",
@@ -390,6 +409,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Messages
     # ------------------------------------------------------------------
+    @_serialized
     def next_message_seq(self, mission_id: str) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) AS m FROM civitas_mission_messages WHERE mission_id = ?",
@@ -397,6 +417,7 @@ class CivitasMissionStore:
         ).fetchone()
         return int(row["m"]) + 1 if row else 1
 
+    @_serialized
     def save_message(self, msg: MissionMessage) -> MissionMessage:
         self._conn.execute(
             """
@@ -422,6 +443,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return msg
 
+    @_serialized
     def list_messages(self, mission_id: str) -> list[MissionMessage]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_messages WHERE mission_id = ? ORDER BY seq ASC",
@@ -446,6 +468,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Assignments
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_assignment(self, r: sqlite3.Row) -> AssignmentRecord:
         return AssignmentRecord(
             assignment_id=r["assignment_id"],
@@ -486,6 +509,7 @@ class CivitasMissionStore:
             updated_at=r["updated_at"],
         )
 
+    @_serialized
     def save_assignment(self, a: AssignmentRecord) -> AssignmentRecord:
         self._conn.execute(
             """
@@ -567,6 +591,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return a
 
+    @_serialized
     def get_assignment(self, assignment_id: str) -> AssignmentRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_mission_assignments WHERE assignment_id = ?",
@@ -574,6 +599,7 @@ class CivitasMissionStore:
         ).fetchone()
         return self._row_to_assignment(row) if row else None
 
+    @_serialized
     def list_assignments(self, mission_id: str) -> list[AssignmentRecord]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_assignments WHERE mission_id = ? ORDER BY plan_version ASC, created_at ASC, assignment_id ASC",
@@ -584,6 +610,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Specialist Proposals
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_proposal(self, r: sqlite3.Row) -> SpecialistProposal:
         return SpecialistProposal(
             proposal_id=r["proposal_id"],
@@ -614,6 +641,7 @@ class CivitasMissionStore:
             updated_at=r["updated_at"],
         )
 
+    @_serialized
     def save_proposal(self, p: SpecialistProposal) -> SpecialistProposal:
         self._conn.execute(
             """
@@ -680,6 +708,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return p
 
+    @_serialized
     def get_proposal(self, proposal_id: str) -> SpecialistProposal | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_mission_proposals WHERE proposal_id = ?",
@@ -687,6 +716,7 @@ class CivitasMissionStore:
         ).fetchone()
         return self._row_to_proposal(row) if row else None
 
+    @_serialized
     def list_proposals(self, mission_id: str) -> list[SpecialistProposal]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_proposals WHERE mission_id = ? ORDER BY created_at ASC",
@@ -697,6 +727,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Temporary Specialist Metadata
     # ------------------------------------------------------------------
+    @_serialized
     def _row_to_specialist(self, r: sqlite3.Row) -> TemporarySpecialistMeta:
         now = _utc_now()
         promoted = bool(r["promoted"])
@@ -716,6 +747,7 @@ class CivitasMissionStore:
             expired=expired,
         )
 
+    @_serialized
     def save_specialist_meta(self, meta: TemporarySpecialistMeta) -> TemporarySpecialistMeta:
         self._conn.execute(
             """
@@ -750,6 +782,7 @@ class CivitasMissionStore:
         assert loaded is not None
         return loaded
 
+    @_serialized
     def get_specialist_meta(self, agent_id: str) -> TemporarySpecialistMeta | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_mission_specialists WHERE agent_id = ?",
@@ -757,6 +790,7 @@ class CivitasMissionStore:
         ).fetchone()
         return self._row_to_specialist(row) if row else None
 
+    @_serialized
     def list_specialists(self, mission_id: str | None = None) -> list[TemporarySpecialistMeta]:
         if mission_id:
             rows = self._conn.execute(
@@ -772,6 +806,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Typed Inbox
     # ------------------------------------------------------------------
+    @_serialized
     def next_inbox_seq(self, mission_id: str) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) AS m FROM civitas_mission_inbox WHERE mission_id = ?",
@@ -779,6 +814,7 @@ class CivitasMissionStore:
         ).fetchone()
         return int(row["m"]) + 1 if row else 1
 
+    @_serialized
     def save_inbox_message(self, msg: InboxMessage) -> InboxMessage:
         self._conn.execute(
             """
@@ -807,6 +843,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return msg
 
+    @_serialized
     def list_inbox_messages(self, mission_id: str) -> list[InboxMessage]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_inbox WHERE mission_id = ? ORDER BY seq ASC",
@@ -833,6 +870,7 @@ class CivitasMissionStore:
     # ------------------------------------------------------------------
     # Ordered Events & Checkpoints
     # ------------------------------------------------------------------
+    @_serialized
     def next_event_seq(self, mission_id: str) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) AS m FROM civitas_mission_events WHERE mission_id = ?",
@@ -840,6 +878,7 @@ class CivitasMissionStore:
         ).fetchone()
         return int(row["m"]) + 1 if row else 1
 
+    @_serialized
     def save_event(self, ev: MissionEvent) -> MissionEvent:
         self._conn.execute(
             """
@@ -864,6 +903,7 @@ class CivitasMissionStore:
         self._conn.commit()
         return ev
 
+    @_serialized
     def list_events(self, mission_id: str, after_seq: int = 0) -> list[MissionEvent]:
         rows = self._conn.execute(
             "SELECT * FROM civitas_mission_events WHERE mission_id = ? AND seq > ? ORDER BY seq ASC",
@@ -884,5 +924,6 @@ class CivitasMissionStore:
             for r in rows
         ]
 
+    @_serialized
     def close(self) -> None:
         self._conn.close()

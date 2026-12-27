@@ -53,6 +53,7 @@ from backend.civitas.service import (
     CivitasNotFoundError,
     CivitasService,
 )
+from backend.civitas.tools import execute_local_tool
 
 
 def _utc_now() -> str:
@@ -442,6 +443,30 @@ class MissionControlEngine:
                                 )
                             )
                             break
+        # Keep school-level recommendations as independently recomputable artifact findings.
+        for assignment in detail.assignments:
+            plan = assignment.output_data.get("school_plan_compute") if assignment.output_data else None
+            if not isinstance(plan, dict):
+                continue
+            for school in plan.get("schools", []):
+                if not isinstance(school, dict):
+                    continue
+                school_id = str(school.get("school_id") or "school")
+                findings.append(
+                    ArtifactFinding(
+                        finding_id=f"school_plan_{school_id}",
+                        label=f"Continuity recommendation: {school.get('school', school_id)}",
+                        value={
+                            "attendance_action": school.get("attendance_action"),
+                            "recommended_vehicle": school.get("recommended_vehicle"),
+                            "recommended_route": school.get("recommended_route"),
+                            "unresolved_questions": school.get("unresolved_questions", []),
+                        },
+                        source_ref=", ".join(str(value) for value in school.get("source_ids", [])),
+                        recomputable=True,
+                        recompute_spec={"type": "school_plan_school", "school_id": school_id},
+                    )
+                )
         # Assignment summary findings
         completed_count = sum(1 for a in detail.assignments if a.status in {"completed", "reviewed"})
         verified_count = sum(1 for a in detail.assignments if a.review_verdict == "approved" or a.status == "reviewed")
@@ -550,6 +575,41 @@ class MissionControlEngine:
             )
             if a.output_summary:
                 lines.append(f"  - Summary: {a.output_summary}")
+
+        school_plan = next(
+            (
+                a.output_data.get("school_plan_compute")
+                for a in detail.assignments
+                if a.output_data and isinstance(a.output_data.get("school_plan_compute"), dict)
+            ),
+            None,
+        )
+        if isinstance(school_plan, dict):
+            lines.extend(["", "## School Continuity Plan"])
+            for school in school_plan.get("schools", []):
+                route = school.get("recommended_route")
+                route_text = (
+                    f"{' → '.join(route.get('roads', []))}; arrival minute {route.get('arrival_minute')}"
+                    if isinstance(route, dict)
+                    else "No feasible route established"
+                )
+                lines.append(
+                    f"- **{school.get('school')}:** attendance action `{school.get('attendance_action')}`; "
+                    f"vehicle `{school.get('recommended_vehicle') or 'none'}`; route {route_text}. "
+                    f"Sources: {', '.join(school.get('source_ids', []))}."
+                )
+            lines.extend(["", "### Unresolved Questions"])
+            lines.extend(f"- {question}" for question in school_plan.get("unresolved_questions", []))
+            if school_plan.get("challenged_submissions"):
+                lines.extend(["", "### Challenged Provider Submissions"])
+                for submission in school_plan["challenged_submissions"]:
+                    lines.append(
+                        f"- Provider `{submission.get('provider_id')}` for `{submission.get('school_id')}`: "
+                        f"{submission.get('reason')} Submitted {submission.get('submitted_roads')}; "
+                        f"verified {submission.get('verified_roads')}. {submission.get('action_required')}"
+                    )
+            lines.extend(["", "### Human Decisions"])
+            lines.extend(f"- {decision}" for decision in school_plan.get("human_decisions_required", []))
 
         if mission.final_synthesis:
             lines.extend(["", "## Final Synthesis", mission.final_synthesis])
@@ -933,34 +993,41 @@ class MissionControlEngine:
                         c
                         for c in candidates
                         if c.agent_id != asgn.assigned_agent_id and c.agent_id not in revoked
+                        and all(tool in c.approved_tools for tool in asgn.required_tools)
+                        and (
+                            asgn.kind != "verify"
+                            or c.agent_owner not in {
+                                item.assigned_owner
+                                for item in detail.assignments
+                                if item.assignment_id != asgn.assignment_id and item.kind != "verify"
+                            }
+                        )
                     ),
                     None,
                 )
             if repl is None:
                 raise CivitasConflictError("No eligible replacement agent available.")
             old_agent = asgn.assigned_agent_id
-            self._mstore.save_assignment(
-                asgn.model_copy(
-                    update={
-                        "assigned_agent_id": repl.agent_id,
-                        "assigned_handle": repl.handle,
-                        "assigned_owner": repl.agent_owner,
-                        "status": "assigned",
-                        "refusal_reason": None,
-                        "updated_at": now,
-                    }
-                )
+            detail = self._mengine.replace_assignment_provider(mission_id, asgn.assignment_id, repl.agent_id)
+            replaced_assignment = next(
+                (item for item in detail.assignments if item.assignment_id == asgn.assignment_id), asgn
             )
             self._append_control_event(
-                mission,
+                detail.mission,
                 event_type="intervention_agent_replaced",
                 actor=req.actor,
-                summary=f"Replaced {old_agent or 'unassigned'} with @{repl.handle} on '{asgn.task_key}'.",
+                summary=f"Replaced {old_agent or 'unassigned'} with @{repl.handle} on '{asgn.task_key}' and reran the assignment.",
                 card_kind="recruitment",
                 linked_agent_id=repl.agent_id,
                 linked_assignment_id=asgn.assignment_id,
-                payload={"old_agent_id": old_agent, "new_agent_id": repl.agent_id},
+                payload={"old_agent_id": old_agent, "new_agent_id": repl.agent_id, "submission_verified": replaced_assignment.submission_verified},
             )
+            if detail.mission.status == "completed":
+                self._build_artifact_snapshot(
+                    self._require_detail(mission_id),
+                    meta,
+                    reason="Provider replaced; dependent work re-executed and verified",
+                )
 
         elif kind == "reject_proposal":
             if not req.target_id:
@@ -1426,6 +1493,40 @@ class MissionControlEngine:
             recomputed = sum(1 for a in detail.assignments if a.review_verdict == "approved" or a.status == "reviewed")
             status = "confirmed" if recomputed == target.value else "changed"
             note = f"Recounted {recomputed} verified assignments (was {target.value})."
+
+        elif spec_type == "school_plan_school":
+            scenario = None
+            for attachment in detail.attachments:
+                if attachment.filename.lower().endswith(".json"):
+                    try:
+                        candidate = json.loads(attachment.content)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(candidate, dict) and isinstance(candidate.get("schools"), list):
+                        scenario = candidate
+            if scenario is None:
+                status = "unavailable"
+                note = "No current fictional school scenario attachment is available."
+            else:
+                plan = execute_local_tool("school_plan_compute", {"scenario": scenario})
+                school = next(
+                    (item for item in plan["schools"] if item.get("school_id") == spec.get("school_id")),
+                    None,
+                )
+                if school is None:
+                    status = "unavailable"
+                    note = "The school is absent from the current scenario inputs."
+                else:
+                    recomputed = {
+                        "attendance_action": school.get("attendance_action"),
+                        "recommended_vehicle": school.get("recommended_vehicle"),
+                        "recommended_route": school.get("recommended_route"),
+                        "unresolved_questions": school.get("unresolved_questions", []),
+                    }
+                    status = "confirmed" if recomputed == target.value else "changed"
+                    note = (
+                        f"Recomputed {school.get('school')} from current attendance, policy, flood, fleet, and road inputs."
+                    )
 
         else:
             status = "unavailable"

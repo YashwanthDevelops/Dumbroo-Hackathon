@@ -28,6 +28,11 @@ APPROVED_TOOL_CATALOG: tuple[dict[str, str], ...] = (
         "description": "Evaluate fictional road closures, travel times, and vehicle eligibility.",
     },
     {
+        "id": "school_plan_compute",
+        "label": "School Continuity Planner",
+        "description": "Combine fictional school needs, policy, flood evidence, fleet capacity, and routes into a sourced plan for human review.",
+    },
+    {
         "id": "provenance_trace",
         "label": "Three Witnesses Provenance Tracer",
         "description": "Trace observation derivations, collapse mirrors, and surface broken ancestry.",

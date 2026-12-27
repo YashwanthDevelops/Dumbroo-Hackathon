@@ -140,14 +140,14 @@ def _filter_csv_by_month(csv_text: str, month_scope: str | None) -> str:
     reader = csv.DictReader(io.StringIO(csv_text))
     if not reader.fieldnames:
         return csv_text
+    month = next((c for c in reader.fieldnames if c.strip().lower() == "month"), None)
+    if not month or not _MONTH_RE.fullmatch(month_scope):
+        return csv_text
     needle = month_scope.lower()[:3]
     kept: list[dict[str, str]] = []
     for row in reader:
-        joined = " ".join(str(v) for v in row.values() if v is not None).lower()
-        if needle in joined:
+        if (row.get(month) or "").strip().lower()[:3] == needle:
             kept.append(row)
-    if not kept:
-        return csv_text
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=reader.fieldnames)
     writer.writeheader()
@@ -536,6 +536,22 @@ class CivitasMissionEngine:
         if not constraints.time_scope and inferred_scope:
             constraints.time_scope = inferred_scope
 
+        blueprints = (
+            req.structured_tasks
+            if req.structured_tasks
+            else _default_task_blueprints(req.objective, constraints, req.attachments)  # type: ignore[arg-type]
+        )
+        is_school_continuity = any(
+            "school_plan_compute" in (blueprint.get("required_tools") or []) for blueprint in blueprints
+        )
+        if is_school_continuity and constraints.budget_limit > 150:
+            raise CivitasError("Fictional school continuity missions have a hard cap of 150 fictional credits.")
+        planned_cost = sum(max(0, int(blueprint.get("estimated_cost") or 5)) for blueprint in blueprints)
+        if planned_cost > constraints.budget_limit:
+            raise CivitasError(
+                f"Planned cost {planned_cost} exceeds mission budget limit {constraints.budget_limit}."
+            )
+
         ambiguity_flags, clarification_prompt = detect_ambiguity(req.objective, req.attachments)
         if req.structured_tasks:
             # Structured requests already declare explicit tasks; don't flag brief phrasing
@@ -564,11 +580,6 @@ class CivitasMissionEngine:
         self._store.save_mission(mission)
 
         attachments = self._save_attachments(mission_id, req.attachments)
-        blueprints = (
-            req.structured_tasks
-            if req.structured_tasks
-            else _default_task_blueprints(req.objective, constraints, attachments)
-        )
         assignments = self._build_assignment_records(mission_id, 1, blueprints)
         for a in assignments:
             self._store.save_assignment(a)
@@ -647,6 +658,11 @@ class CivitasMissionEngine:
         attachments = self._store.list_attachments(mission_id)
 
         if req.task_overrides is not None:
+            planned_cost = sum(max(0, int(task.get("estimated_cost") or 5)) for task in req.task_overrides)
+            if planned_cost > new_constraints.budget_limit:
+                raise CivitasError(
+                    f"Planned cost {planned_cost} exceeds mission budget limit {new_constraints.budget_limit}."
+                )
             # Replace draft assignments with edited tasks
             old_assignments = self._store.list_assignments(mission_id)
             for old in old_assignments:
@@ -738,7 +754,6 @@ class CivitasMissionEngine:
         current_loads: dict[str, int] | None = None,
     ) -> list[CandidateEvaluation]:
         agents = self._civitas.search_agents(workspace_id=mission.workspace_id)
-        spec_by_id = {m.agent_id: m for m in self._store.list_specialists(mission.mission_id)}
         forbidden = forbidden_owners or set()
         loads = current_loads or {}
         now = _utc_now()
@@ -748,16 +763,18 @@ class CivitasMissionEngine:
             reasons: list[str] = []
             exclusions: list[str] = []
             score = 0.0
-            meta = spec_by_id.get(agent.agent_id)
+            meta = self._store.get_specialist_meta(agent.agent_id)
 
             if agent.agent_id in mission.excluded_agent_ids:
                 exclusions.append("excluded from this isolated experiment branch")
 
             # Expiry check for temporary specialists
             if meta is not None and not meta.promoted:
-                if meta.expires_at <= now:
+                if meta.mission_id != mission.mission_id:
+                    exclusions.append("temporary specialist belongs to another mission")
+                elif meta.expires_at <= now:
                     exclusions.append(f"temporary specialist expired at {meta.expires_at}")
-                elif meta.tasks_completed >= meta.max_tasks:
+                elif meta.tasks_completed + loads.get(agent.agent_id, 0) >= meta.max_tasks:
                     exclusions.append(f"temporary specialist task cap reached ({meta.tasks_completed}/{meta.max_tasks})")
                 else:
                     reasons.append(f"active temporary specialist (expires {meta.expires_at})")
@@ -1280,6 +1297,112 @@ class CivitasMissionEngine:
             return self._execute_mission_loop(mission_id)
         return self.get_mission_detail(mission_id)
 
+    def replace_assignment_provider(
+        self, mission_id: str, assignment_id: str, replacement_agent_id: str
+    ) -> MissionDetail:
+        """Run an assignment again under an explicitly selected eligible provider."""
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            if mission.status == "stopped":
+                raise CivitasConflictError("Cannot replace a provider on a stopped mission.")
+            assignment = self._store.get_assignment(assignment_id)
+            if assignment is None or assignment.mission_id != mission_id:
+                raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+            replacement = self._civitas.get_agent(replacement_agent_id)
+            if replacement.availability != "available":
+                raise CivitasConflictError("Replacement provider must be available.")
+            candidate = next(
+                (item for item in self._evaluate_candidates(mission, assignment)
+                 if item.agent_id == replacement_agent_id), None
+            )
+            if candidate is None or candidate.exclusion_reasons:
+                reason = "; ".join(candidate.exclusion_reasons) if candidate else "outside the workspace"
+                raise CivitasAuthorizationError(f"Ineligible replacement provider: {reason}.")
+            prior_outputs = {
+                item.task_key: item
+                for item in self._store.list_assignments(mission_id)
+                if item.assignment_id != assignment_id and item.status in ("completed", "reviewed")
+            }
+            if assignment.kind == "verify" and replacement.agent_owner in {
+                item.assigned_owner for item in prior_outputs.values() if item.kind != "verify"
+            }:
+                raise CivitasAuthorizationError("Replacement reviewer must have an independent agent owner.")
+            assigned = assignment.model_copy(
+                update={
+                    "assigned_agent_id": replacement.agent_id,
+                    "assigned_handle": replacement.handle,
+                    "assigned_owner": replacement.agent_owner,
+                    "status": "running",
+                    "refusal_reason": None,
+                    "updated_at": _utc_now(),
+                }
+            )
+            self._store.save_assignment(assigned)
+            try:
+                completed = self._run_single_assignment(
+                    mission, assigned, replacement, self._store.list_attachments(mission_id), prior_outputs
+                )
+            except Exception as exc:
+                failed = assigned.model_copy(
+                    update={"status": "failed", "output_summary": f"Replacement execution error: {exc}", "updated_at": _utc_now()}
+                )
+                self._store.save_assignment(failed)
+                self._emit_event(mission_id, "assignment.replacement_failed", replacement.handle, failed.output_summary or "Replacement failed")
+                raise CivitasError(failed.output_summary or "Replacement provider failed.") from exc
+            self._store.save_assignment(completed)
+            self._send_inbox(
+                mission_id,
+                to_agent_id="coordinator",
+                to_handle="coordinator",
+                from_agent_id=replacement.agent_id,
+                from_handle=replacement.handle,
+                message_type="work_submitted",
+                assignment_id=assignment_id,
+                summary=completed.output_summary or "Replacement provider submitted work",
+                payload={"submission_message_id": completed.submission_message_id, "submission_verified": completed.submission_verified},
+            )
+            self._emit_event(
+                mission_id,
+                "assignment.provider_replaced",
+                replacement.handle,
+                f"Re-ran '{assignment.title}' with @{replacement.handle} after provider replacement.",
+                {"assignment_id": assignment_id, "previous_agent_id": assignment.assigned_agent_id, "replacement_agent_id": replacement.agent_id},
+            )
+            completed_keys = {assignment.task_key}
+            active = [
+                item for item in self._store.list_assignments(mission_id)
+                if item.plan_version == mission.plan_version and item.assignment_id != assignment_id
+            ]
+            dependent_keys: set[str] = set()
+            for _ in range(len(active)):
+                for item in active:
+                    if (
+                        item.status in {"completed", "reviewed"}
+                        and item.task_key not in dependent_keys
+                        and any(dep in completed_keys for dep in item.depends_on)
+                    ):
+                        completed_keys.add(item.task_key)
+                        dependent_keys.add(item.task_key)
+            for item in active:
+                if item.task_key in dependent_keys:
+                    self._store.save_assignment(
+                        item.model_copy(
+                            update={
+                                "status": "pending",
+                                "output_summary": None,
+                                "output_data": {},
+                                "submission_message_id": None,
+                                "submission_verified": False,
+                                "review_verdict": None,
+                                "review_notes": None,
+                                "updated_at": _utc_now(),
+                            }
+                        )
+                    )
+            mission = mission.model_copy(update={"status": "running", "cycles_used": 0, "updated_at": _utc_now()})
+            self._store.save_mission(mission)
+            return self._execute_mission_loop(mission_id)
+
     def _run_single_assignment(
         self,
         mission: MissionRecord,
@@ -1293,12 +1416,20 @@ class CivitasMissionEngine:
         csv_text, rows, docs = _parse_rows_from_attachments(attachments, mission.constraints.time_scope)
         fictional_input: dict[str, Any] = {
             "csv_text": csv_text or "campus,month,attendance_pct\nOakridge,September,94\nCedar,September,81\n",
-            "rows": rows or [
+            "rows": rows if csv_text is not None or rows else [
                 {"campus": "Oakridge", "month": "September", "attendance_pct": 94},
                 {"campus": "Cedar", "month": "September", "attendance_pct": 81},
             ],
             "documents": docs,
         }
+        for attachment in attachments:
+            if attachment.filename.lower().endswith(".json"):
+                try:
+                    parsed = json.loads(attachment.content)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict) and isinstance(parsed.get("schools"), list):
+                    fictional_input["school_scenario"] = parsed
         approved_cols = frozenset(agent.approved_knowledge_collections)
 
         tool_results: dict[str, Any] = {}
@@ -1315,6 +1446,10 @@ class CivitasMissionEngine:
             if tool_id == "csv_inspect":
                 res = execute_local_tool("csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols)
                 row_count = res.get("row_count", 0)
+                if not row_count:
+                    raise ValueError("No CSV rows match the requested scope.")
+                if csv_text is None and not rows:
+                    summary_parts.append("Using built-in fictional September attendance data")
                 summary_parts.append(f"csv_inspect profiled {row_count} row(s) (scope: {mission.constraints.time_scope or 'All'})")
                 tool_results[tool_id] = res
             elif tool_id == "doc_search":
@@ -1328,13 +1463,49 @@ class CivitasMissionEngine:
                 summary_parts.append(f"doc_search found {hit_count} cited memo(s)")
                 tool_results[tool_id] = res
             elif tool_id == "route_compute":
+                school_scenario = fictional_input.get("school_scenario")
+                route_args: dict[str, Any] = {
+                    "start": "Depot", "goal": "School", "departure_minute": 470, "cutoff_minute": 510
+                }
+                if isinstance(school_scenario, dict):
+                    schools = school_scenario.get("schools") or []
+                    vehicles = school_scenario.get("vehicles") or []
+                    fresh_closures = [
+                        report.get("road") for report in school_scenario.get("flood_reports", [])
+                        if isinstance(report, dict) and report.get("fresh") is True and report.get("status") == "closed"
+                    ]
+                    route_args = {
+                        "start": school_scenario.get("depot", "Depot"),
+                        "goal": schools[0].get("location", schools[0].get("name", "School")) if schools else "School",
+                        "edges": school_scenario.get("roads", []),
+                        "closed_edges": fresh_closures,
+                        "vehicle_type": next((v.get("type") for v in vehicles if isinstance(v, dict) and v.get("available") is True), "bus"),
+                        "departure_minute": school_scenario.get("departure_minute", 480),
+                        "cutoff_minute": school_scenario.get("arrival_cutoff", 510),
+                    }
                 res = execute_local_tool(
                     "route_compute",
-                    {"start": "Depot", "goal": "School", "departure_minute": 470, "cutoff_minute": 510},
+                    route_args,
                     fictional_input=fictional_input,
                     approved_collections=approved_cols,
                 )
                 summary_parts.append(f"route_compute reachable={res.get('reachable')} ({res.get('total_minutes')} min)")
+                tool_results[tool_id] = res
+            elif tool_id == "school_plan_compute":
+                scenario = fictional_input.get("school_scenario")
+                if not isinstance(scenario, dict):
+                    raise ValueError("School continuity plan requires an attached fictional school_inputs.json scenario.")
+                res = execute_local_tool(
+                    "school_plan_compute",
+                    {"scenario": scenario},
+                    fictional_input=fictional_input,
+                    approved_collections=approved_cols,
+                )
+                summary_parts.append(
+                    f"school_plan_compute produced {len(res.get('schools', []))} school-level recommendations; "
+                    f"{len(res.get('unresolved_questions', []))} unresolved question(s); "
+                    f"challenged {len(res.get('challenged_submissions', []))} unsupported provider submission(s); dispatch_authorized=False"
+                )
                 tool_results[tool_id] = res
             elif tool_id == "provenance_trace":
                 sample_reports = fictional_input.get("reports") or [
@@ -1351,34 +1522,68 @@ class CivitasMissionEngine:
                 summary_parts.append(f"provenance_trace found {res.get('distinct_origins')} distinct origin(s)")
                 tool_results[tool_id] = res
             elif tool_id == "evidence_verify":
-                # Independently verify numeric claim from prior outputs if present
-                sample_rows = fictional_input["rows"]
-                numeric_col = "attendance_pct"
-                vals = []
-                for r in sample_rows:
-                    if isinstance(r, dict):
-                        try:
-                            vals.append(float(r.get(numeric_col, "")))
-                        except (TypeError, ValueError):
-                            pass
-                claimed = sum(vals) / len(vals) if vals else 0.0
-                if vals:
-                    res = execute_local_tool(
-                        "evidence_verify",
-                        {"rows": sample_rows, "column": numeric_col, "operation": "mean", "claimed_value": round(claimed, 4)},
+                prior_plan = next(
+                    (
+                        task.output_data.get("school_plan_compute")
+                        for task in prior_outputs.values()
+                        if task.output_data and isinstance(task.output_data.get("school_plan_compute"), dict)
+                    ),
+                    None,
+                )
+                if isinstance(prior_plan, dict) and isinstance(fictional_input.get("school_scenario"), dict):
+                    recomputed_plan = execute_local_tool(
+                        "school_plan_compute",
+                        {"scenario": fictional_input["school_scenario"]},
                         fictional_input=fictional_input,
                         approved_collections=approved_cols,
                     )
-                    verified = bool(res.get("verified"))
+                    verified = prior_plan == recomputed_plan
+                    challenge_count = len(prior_plan.get("challenged_submissions", []))
                     review_verdict = "approved" if verified else "changes_requested"
-                    review_notes = f"Independent owner '{agent.agent_owner}' recomputed mean({numeric_col})={res.get('recomputed_value')} (delta={res.get('delta')})."
+                    review_notes = (
+                        f"Independent owner '{agent.agent_owner}' recomputed all school recommendations from the attached evidence; "
+                        f"{challenge_count} unsupported provider submission(s) were challenged. "
+                        f"Exact match={verified}."
+                    )
                     summary_parts.append(review_notes)
-                    tool_results[tool_id] = res
-                else:
-                    review_verdict = "approved"
-                    review_notes = f"Independent owner '{agent.agent_owner}' verified citations from {len(prior_outputs)} completed upstream task(s)."
-                    summary_parts.append(review_notes)
-                    tool_results[tool_id] = {"verified": True, "upstream_count": len(prior_outputs)}
+                    tool_results[tool_id] = {
+                        "verified": verified,
+                        "recomputed_school_count": len(recomputed_plan.get("schools", [])),
+                        "challenged_submission_count": challenge_count,
+                        "reviewer_owner": agent.agent_owner,
+                    }
+                    continue
+                inputs = [prior_outputs[key] for key in assignment.depends_on]
+                verified = bool(inputs) and all(
+                    task.submission_verified and task.output_data and task.assigned_owner != agent.agent_owner
+                    for task in inputs
+                )
+                checks = []
+                for task in inputs:
+                    profile = (task.output_data or {}).get("csv_inspect")
+                    if profile is None:
+                        continue
+                    stats = profile.get("numeric_stats", {})
+                    if "attendance_pct" in stats:
+                        check = execute_local_tool(
+                            "evidence_verify",
+                            {"rows": fictional_input["rows"], "column": "attendance_pct",
+                             "operation": "mean", "claimed_value": stats["attendance_pct"]["mean"]},
+                            fictional_input=fictional_input, approved_collections=approved_cols,
+                        )
+                        checks.append(check)
+                        verified = verified and check["verified"]
+                    verified = verified and profile == execute_local_tool(
+                        "csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols
+                    )
+                review_verdict = "approved" if verified else "changes_requested"
+                review_notes = f"Independent owner '{agent.agent_owner}' checked {len(inputs)} signed submission(s)."
+                for check in checks:
+                    review_notes += f" Attendance mean {check['recomputed_value']}% (delta {check['delta']})."
+                if not verified:
+                    review_notes += " Evidence mismatch. Changes requested."
+                summary_parts.append(review_notes)
+                tool_results[tool_id] = {"verified": verified, "checks": checks}
 
         output_summary = "; ".join(summary_parts) if summary_parts else f"Completed '{assignment.title}'."
 
@@ -1396,6 +1601,7 @@ class CivitasMissionEngine:
                     "assignment_id": assignment.assignment_id,
                     "plan_version": assignment.plan_version,
                     "summary": output_summary,
+                    "results": tool_results,
                 },
             )
         )
@@ -1408,6 +1614,9 @@ class CivitasMissionEngine:
             )
         )
 
+        if not verify.accepted:
+            raise CivitasAuthorizationError("Submission identity verification failed.")
+
         # Increment temp specialist task count if applicable
         spec_meta = self._store.get_specialist_meta(agent.agent_id)
         if spec_meta is not None:
@@ -1416,6 +1625,8 @@ class CivitasMissionEngine:
             )
 
         updated_status = "reviewed" if assignment.kind == "verify" else "completed"
+        if review_verdict == "changes_requested":
+            updated_status = "failed"
         return assignment.model_copy(
             update={
                 "status": updated_status,  # type: ignore[arg-type]
@@ -1560,6 +1771,8 @@ class CivitasMissionEngine:
                         orig_asg, agent = futures[fut]
                         try:
                             done_asg = fut.result()
+                            if self._require_mission(mission_id).status == "stopped":
+                                return self.get_mission_detail(mission_id)
                             self._store.save_assignment(done_asg)
                             self._send_inbox(
                                 mission_id,
@@ -1577,9 +1790,9 @@ class CivitasMissionEngine:
                             )
                             self._emit_event(
                                 mission_id,
-                                "assignment.completed",
+                                "assignment.failed" if done_asg.status == "failed" else "assignment.completed",
                                 agent.handle,
-                                f"@{agent.handle} completed '{done_asg.title}' (signed={done_asg.submission_verified}).",
+                                f"@{agent.handle} {done_asg.status} '{done_asg.title}' (signed={done_asg.submission_verified}).",
                                 {
                                     "assignment_id": done_asg.assignment_id,
                                     "submission_verified": done_asg.submission_verified,
@@ -1611,6 +1824,10 @@ class CivitasMissionEngine:
                     mission.model_copy(update={"status": "awaiting_approval", "updated_at": _utc_now()})
                 )
                 return self.get_mission_detail(mission_id)
+
+        mission = self._require_mission(mission_id)
+        if mission.status == "stopped":
+            return self.get_mission_detail(mission_id)
 
         # Determine final mission status
         final_assignments = [
