@@ -77,7 +77,7 @@ async function runViewportQA(browser, viewport) {
   const aiStatus = await fetch(`${API_URL}/api/ai/status`).then((r) => r.json());
   assert(aiStatus.active_mode === "recorded", "Expected keyless recorded AI mode by default");
   const compReport = await fetch(`${API_URL}/api/comparison`).then((r) => r.json());
-  assert(compReport.total_runs === 48, `Expected 48 comparison runs, got ${compReport.total_runs}`);
+  assert(compReport.total_runs === 64, `Expected 64 comparison runs, got ${compReport.total_runs}`);
 
   console.log(`\n=== Running Playwright Visual QA @ ${viewport.name} ===`);
   await page.goto(BASE_URL, { waitUntil: "networkidle" });
@@ -207,7 +207,7 @@ async function runViewportQA(browser, viewport) {
   await page.waitForTimeout(200);
   console.log("  [PASS] Attack Lab Run All (8/8) + Reset All");
 
-  // 7. Compare view: 6x8 matrix matches HTTP API + zero overflow
+  // 7. Compare view: 8x8 matrix matches HTTP API + zero overflow
   await page.getByRole("button", { name: /^Compare$/i }).click();
   await page.waitForFunction(
     () =>
@@ -216,8 +216,8 @@ async function runViewportQA(browser, viewport) {
       document.body.innerText.includes("7/7"),
     { timeout: 10000 },
   );
-  await checkLayoutAndClipping(page, viewport, "Compare (6x8)");
-  console.log("  [PASS] Compare workbench (6x8 = 48 runs) matches HTTP API");
+  await checkLayoutAndClipping(page, viewport, "Compare (8x8)");
+  console.log("  [PASS] Compare workbench (8x8 = 64 runs) matches HTTP API");
 
   assert(
     errors.length === 0,

@@ -267,7 +267,7 @@ export function CompareWorkspace() {
               className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-3 py-1 text-xs font-medium text-white hover:bg-[#1F2937] disabled:opacity-50"
             >
               <Play className="h-3 w-3 fill-current" />
-              {busy ? "Running 48..." : "Run 48-Run Matrix"}
+              {busy ? `Running ${report?.total_runs ?? 64}...` : `Run ${report?.total_runs ?? 64}-Run Matrix`}
             </button>
           </div>
         </div>
@@ -334,7 +334,7 @@ export function CompareWorkspace() {
         <div className="flex-1 space-y-4 overflow-auto p-4">
           {!report ? (
             <div className="grid h-64 place-items-center text-xs text-[#71717A]">
-              Loading 6 × 8 controlled comparison matrix...
+              Loading controlled strategy comparison matrix...
             </div>
           ) : (
             <>
@@ -343,7 +343,7 @@ export function CompareWorkspace() {
                 <div className="flex items-center justify-between border-b border-[#F1F1F4] px-4 py-2.5">
                   <div>
                     <h2 className="text-xs font-semibold text-[#111827]">
-                      6 Strategies × 8 Controlled Scenarios Matrix
+                      {report.strategies.length} Strategies × {report.scenarios.length} Controlled Scenarios Matrix
                     </h2>
                     <p className="text-[11px] text-[#71717A]">
                       Click any cell to inspect provenance, provider choice, policy checks, and post-hoc ground truth.
@@ -667,6 +667,18 @@ export function CompareWorkspace() {
 
             {/* Key details */}
             <div className="space-y-1.5 rounded-lg border border-[#E4E4E7] p-3 text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-[#71717A]">Seed / Runtime</span>
+                <span className="font-mono text-[#111827]">
+                  {selectedCell.seed} · {selectedCell.latency_ms} ms
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#71717A]">Cost / Interventions / Failures</span>
+                <span className="font-mono text-[#111827]">
+                  {selectedCell.inquiry_cost} · {selectedCell.intervention_count} · {selectedCell.failure_count}
+                </span>
+              </div>
               <div className="flex justify-between">
                 <span className="text-[#71717A]">Selected Provider</span>
                 <span className="font-medium text-[#111827]">

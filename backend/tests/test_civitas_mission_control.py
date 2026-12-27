@@ -236,3 +236,65 @@ def test_artifact_versions_download_and_real_recompute(tmp_path):
     arts = client.get(f"/api/civitas/mission-control/{mid}/artifacts").json()
     assert len(arts) >= 2
     assert arts[0]["parent_artifact_id"] == aid
+
+
+def test_branching_a_mission_creates_an_isolated_fork(tmp_path):
+    client = _make_client(tmp_path)
+    source = _create_sample_mission(client, auto_launch=False)
+    source_id = source["mission"]["mission_id"]
+    source_before = client.get(f"/api/civitas/missions/{source_id}").json()
+    available_agents = client.get(
+        "/api/civitas/agents?workspace_id=ws_fictional_education"
+    ).json()
+    excluded_agent_id = available_agents[0]["agent_id"]
+    workspace_before = client.get("/api/civitas/workspaces/ws_fictional_education").json()
+
+    branch_res = client.post(
+        f"/api/civitas/mission-control/{source_id}/branches",
+        json={
+            "name": "remove-current-specialist",
+            "objective": "Compare recruitment after changing the participant network.",
+            "excluded_agent_ids": [excluded_agent_id],
+        },
+    )
+    assert branch_res.status_code == 201, branch_res.text
+    branch = branch_res.json()
+    branch_id = branch["mission"]["mission_id"]
+
+    assert branch_id != source_id
+    assert branch["mission"]["branch_of_mission_id"] == source_id
+    assert branch["mission"]["objective"] == "Compare recruitment after changing the participant network."
+    assert branch["mission"]["constraints"] == source_before["mission"]["constraints"]
+    assert branch["mission"]["budget_used"] == 0
+    assert [
+        (item["filename"], item["content_type"], item["content"], item["sha256"])
+        for item in branch["attachments"]
+    ] == [
+        (item["filename"], item["content_type"], item["content"], item["sha256"])
+        for item in source_before["attachments"]
+    ]
+    assert branch["experiment"]["operation_mode"] == "isolated"
+    assert branch["experiment"]["excluded_agent_ids"] == [excluded_agent_id]
+    assert branch["experiment"]["source_checkpoint_seq"] == source_before["mission"]["last_checkpoint_seq"]
+    assert {item["task_key"] for item in branch["assignments"]} == {
+        item["task_key"] for item in source_before["assignments"]
+    }
+
+    launched = client.post(f"/api/civitas/missions/{branch_id}/launch")
+    assert launched.status_code == 200, launched.text
+    excluded_candidates = [
+        candidate
+        for assignment in launched.json()["assignments"]
+        for candidate in assignment["candidate_evaluations"]
+        if candidate["agent_id"] == excluded_agent_id
+    ]
+    assert excluded_candidates
+    assert all(
+        "excluded from this isolated experiment branch" in candidate["exclusion_reasons"]
+        for candidate in excluded_candidates
+    )
+
+    source_after = client.get(f"/api/civitas/missions/{source_id}").json()
+    assert source_after == source_before
+    assert client.get("/api/civitas/agents?workspace_id=ws_fictional_education").json() == available_agents
+    assert client.get("/api/civitas/workspaces/ws_fictional_education").json() == workspace_before

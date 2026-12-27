@@ -750,6 +750,9 @@ class CivitasMissionEngine:
             score = 0.0
             meta = spec_by_id.get(agent.agent_id)
 
+            if agent.agent_id in mission.excluded_agent_ids:
+                exclusions.append("excluded from this isolated experiment branch")
+
             # Expiry check for temporary specialists
             if meta is not None and not meta.promoted:
                 if meta.expires_at <= now:

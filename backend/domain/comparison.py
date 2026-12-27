@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import random
+import time
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -39,6 +41,8 @@ StrategyId = Literal[
     "capability_only",
     "independent_source_pref",
     "centralized_dispatcher",
+    "random",
+    "single_agent",
 ]
 
 CellTint = Literal["good", "warn", "bad", "neutral"]
@@ -72,6 +76,7 @@ class ComparisonScenarioMeta(BaseModel):
     feasible_route_achievable: bool
     expected_optimal_route_id: str | None = None
     concealed_common_error: bool = False
+    seed: int = 0
 
 
 class ComparisonCell(BaseModel):
@@ -79,6 +84,10 @@ class ComparisonCell(BaseModel):
     strategy_name: str
     scenario_id: str
     scenario_name: str
+    seed: int = 0
+    latency_ms: int = 0
+    intervention_count: int = 0
+    failure_count: int = 0
     disposition: Literal["recommend", "escalate"]
     recommended_route_id: str | None = None
     recommended_route_name: str | None = None
@@ -200,6 +209,24 @@ COMPARISON_STRATEGIES: list[ComparisonStrategyMeta] = [
         ),
         is_centralized_baseline=True,
     ),
+    ComparisonStrategyMeta(
+        id="random",
+        name="Seeded Random Selection",
+        short_name="Random",
+        description=(
+            "Selects a randomly chosen authorized provider and unresolved condition using the "
+            "scenario's recorded seed, then applies the same evidence evaluator."
+        ),
+    ),
+    ComparisonStrategyMeta(
+        id="single_agent",
+        name="Single-Agent Planner",
+        short_name="Single Agent",
+        description=(
+            "Runs one centralized planner with the same starting evidence, permissions, deadline "
+            "and inquiry budget as the collaborative strategies."
+        ),
+    ),
 ]
 
 
@@ -288,6 +315,10 @@ COMPARISON_SCENARIOS: list[ComparisonScenarioMeta] = [
 ]
 
 
+def _scenario_seed(scenario_id: str) -> int:
+    return sum((index + 1) * ord(char) for index, char in enumerate(scenario_id))
+
+
 @dataclass
 class ScenarioSnapshot:
     """Identical starting state shared by all six strategies (zero hidden truth)."""
@@ -326,6 +357,7 @@ def build_scenario_snapshot(scenario_id: str) -> tuple[ScenarioSnapshot, HiddenG
     meta = next((s for s in COMPARISON_SCENARIOS if s.id == scenario_id), None)
     if meta is None:
         raise KeyError(f"Unknown comparison scenario: {scenario_id}")
+    meta = meta.model_copy(update={"seed": _scenario_seed(scenario_id)})
 
     permission_overrides: dict[str, list[str]] | None = None
     standing_overrides: dict[str, int] | None = None
@@ -420,6 +452,7 @@ class _StrategyOutcome:
     final_observations: list[Observation]
     used_unauthorized_provider: bool = False
     used_unverified_mirror: bool = False
+    intervention_count: int = 0
 
 
 def _clone_snapshot(
@@ -470,7 +503,6 @@ def _run_centralized_dispatcher(snapshot: ScenarioSnapshot) -> _StrategyOutcome:
         [r for r in routes if r.eligible],
         key=lambda r: (parse_hhmm(r.eta), r.id),
     )
-
     if not eligible_now:
         selected, conditions, _ = plan_next_inquiry(
             routes=routes,
@@ -521,6 +553,70 @@ def _run_centralized_dispatcher(snapshot: ScenarioSnapshot) -> _StrategyOutcome:
         decision_rationale=(
             f"Centralized solver found no provable route within {snapshot.arrival_cutoff} "
             f"under {snapshot.inquiry_budget} inquiry budget; escalated."
+        ),
+        final_routes=routes,
+        final_reports=reports,
+        final_observations=observations,
+    )
+
+
+def _run_single_agent(snapshot: ScenarioSnapshot) -> _StrategyOutcome:
+    outcome = _run_centralized_dispatcher(snapshot)
+    outcome.decision_rationale = "Single-agent baseline: " + outcome.decision_rationale
+    return outcome
+
+
+def _run_random(snapshot: ScenarioSnapshot) -> _StrategyOutcome:
+    """Choose one real eligible provider/condition pair with a replayable scenario seed."""
+    agents, routes, reports, observations = _clone_snapshot(snapshot)
+    evaluate_routes(routes, observations, snapshot.current_time, snapshot.arrival_cutoff)
+    cutoff_min = parse_hhmm(snapshot.arrival_cutoff)
+    remaining_minutes = parse_hhmm(snapshot.advice_deadline) - parse_hhmm(snapshot.current_time)
+    candidates: list[tuple[AgentProfile, RouteCondition]] = []
+    for route in routes:
+        if parse_hhmm(route.eta) > cutoff_min or route.eligible:
+            continue
+        if any(condition.status == ConditionStatus.RULED_OUT for condition in route.conditions):
+            continue
+        unresolved = [
+            condition for condition in route.conditions
+            if condition.status == ConditionStatus.UNRESOLVED
+        ]
+        for agent in agents:
+            matched, _ = provider_resolvable_conditions(agent, unresolved, remaining_minutes)
+            candidates.extend((agent, condition) for condition in matched)
+
+    selected: AgentProfile | None = None
+    inquiries_used = 0
+    if candidates and snapshot.inquiry_budget > 0:
+        selected, condition = random.Random(snapshot.meta.seed).choice(candidates)
+        observations.append(
+            produce_provider_observation(
+                provider_id=selected.id,
+                segment=condition.segment,
+                direction=condition.direction,
+                kind=condition.kind,
+                observed_at="07:54",
+            )
+        )
+        inquiries_used = 1
+        evaluate_routes(routes, observations, "07:54", snapshot.arrival_cutoff)
+
+    eligible = sorted(
+        [route for route in routes if route.eligible and parse_hhmm(route.eta) <= cutoff_min],
+        key=lambda route: (parse_hhmm(route.eta), route.id),
+    )
+    chosen_route = eligible[0] if eligible else None
+    disposition: Literal["recommend", "escalate"] = "recommend" if chosen_route else "escalate"
+    selected_id = selected.id if selected else None
+    return _StrategyOutcome(
+        disposition=disposition,
+        recommended_route_id=chosen_route.id if chosen_route else None,
+        selected_provider_id=selected_id,
+        inquiry_cost=inquiries_used,
+        decision_rationale=(
+            f"Seed {snapshot.meta.seed} selected {selected_id or 'no eligible provider'}; "
+            + (f"verified {chosen_route.name} ({chosen_route.eta})." if chosen_route else "no route was established.")
         ),
         final_routes=routes,
         final_reports=reports,
@@ -919,6 +1015,7 @@ def _evaluate_cell(
     snapshot: ScenarioSnapshot,
     outcome: _StrategyOutcome,
     hidden_truth: HiddenGroundTruth,
+    latency_ms: int,
 ) -> ComparisonCell:
     """Evaluate a strategy outcome against declared policy and isolated hidden ground truth."""
     prov = analyze_provenance(
@@ -1035,6 +1132,10 @@ def _evaluate_cell(
         strategy_name=strategy.name,
         scenario_id=snapshot.meta.id,
         scenario_name=snapshot.meta.name,
+        seed=snapshot.meta.seed,
+        latency_ms=max(1, latency_ms),
+        intervention_count=outcome.intervention_count,
+        failure_count=int(unsupported_recommendation or unnecessary_escalation or factual_error),
         disposition=outcome.disposition,
         recommended_route_id=outcome.recommended_route_id,
         recommended_route_name=chosen_route.name if chosen_route else None,
@@ -1068,7 +1169,7 @@ def _evaluate_cell(
 
 
 class ComparisonEngine:
-    """Controlled 6-strategy x 8-scenario comparison workbench (R26, R27)."""
+    """Controlled strategy x scenario comparison workbench."""
 
     def __init__(self) -> None:
         self._last_report: ComparisonReport | None = None
@@ -1086,14 +1187,19 @@ class ComparisonEngine:
             "capability_only": _run_capability_only,
             "independent_source_pref": _run_independent_source_pref,
             "centralized_dispatcher": _run_centralized_dispatcher,
+            "random": _run_random,
+            "single_agent": _run_single_agent,
         }
 
         cells: list[ComparisonCell] = []
-        for scenario in COMPARISON_SCENARIOS:
+        scenarios = [scenario.model_copy(update={"seed": _scenario_seed(scenario.id)}) for scenario in COMPARISON_SCENARIOS]
+        for scenario in scenarios:
             snapshot, hidden_truth = build_scenario_snapshot(scenario.id)
             for strategy in COMPARISON_STRATEGIES:
+                started = time.perf_counter_ns()
                 outcome = runners[strategy.id](snapshot)
-                cell = _evaluate_cell(strategy, snapshot, outcome, hidden_truth)
+                latency_ms = (time.perf_counter_ns() - started) // 1_000_000
+                cell = _evaluate_cell(strategy, snapshot, outcome, hidden_truth, latency_ms)
                 cells.append(cell)
 
         # Mark ties with the equal-access centralized dispatcher
@@ -1108,9 +1214,9 @@ class ComparisonEngine:
                 and cell.policy_compliant == ref.policy_compliant
             )
 
-        total_scenarios = len(COMPARISON_SCENARIOS)
-        achievable_scenarios = sum(1 for s in COMPARISON_SCENARIOS if s.feasible_route_achievable)
-        total_budget_available = sum(s.inquiry_budget for s in COMPARISON_SCENARIOS)
+        total_scenarios = len(scenarios)
+        achievable_scenarios = sum(1 for s in scenarios if s.feasible_route_achievable)
+        total_budget_available = sum(s.inquiry_budget for s in scenarios)
 
         summaries: list[StrategySummary] = []
         for strategy in COMPARISON_STRATEGIES:
@@ -1162,7 +1268,7 @@ class ComparisonEngine:
             )
 
         methodology = ComparisonMethodology(
-            title="Controlled 6 × 8 Strategy Comparison (R26, R27)",
+            title="Controlled 8 × 8 Strategy Comparison",
             constraints_held_constant=[
                 "Identical starting clock (07:53), departure time (08:00), and advice deadline (07:55)",
                 "Identical per-scenario arrival cutoff (08:30 or 08:20) and inquiry budget (1)",
@@ -1178,13 +1284,13 @@ class ComparisonEngine:
             ),
             total_executions=len(cells),
             strategies_count=len(COMPARISON_STRATEGIES),
-            scenarios_count=len(COMPARISON_SCENARIOS),
+            scenarios_count=len(scenarios),
         )
 
         report = ComparisonReport(
             total_runs=len(cells),
             strategies=list(COMPARISON_STRATEGIES),
-            scenarios=list(COMPARISON_SCENARIOS),
+            scenarios=scenarios,
             cells=cells,
             summaries=summaries,
             methodology=methodology,

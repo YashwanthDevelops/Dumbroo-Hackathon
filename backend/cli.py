@@ -277,7 +277,7 @@ def _print_playground(args: argparse.Namespace) -> int:
 
 
 def _print_rehearse(args: argparse.Namespace) -> int:
-    """Run normal + all attacks + 48-run comparison cleanly with zero API keys."""
+    """Run normal + all attacks + 64-run comparison cleanly with zero API keys."""
     code_normal = _print_normal_run(
         argparse.Namespace(scenario="reference_morning", cutoff=None, budget=None, json=False)
     )
@@ -291,7 +291,7 @@ def _print_rehearse(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="three-witnesses",
-        description="Keyless Judge CLI for Three Witnesses, One Source (runs normal, attack, and 48-run comparison).",
+        description="Keyless Judge CLI for Three Witnesses, One Source (runs normal, attack, and 64-run comparison).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -309,11 +309,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_attack.add_argument("--json", action="store_true", help="Emit JSON output")
     p_attack.set_defaults(func=_print_attack_run)
 
-    p_compare = sub.add_parser("compare", help="Run the full 6-strategy x 8-scenario (48-run) comparison table.")
+    p_compare = sub.add_parser("compare", help="Run the full 8-strategy x 8-scenario (64-run) comparison table.")
     p_compare.add_argument("--json", action="store_true", help="Emit JSON output")
     p_compare.set_defaults(func=_print_comparison)
 
-    p_rehearse = sub.add_parser("rehearse", help="Run normal + all attacks + 48-run comparison in one keyless pass.")
+    p_rehearse = sub.add_parser("rehearse", help="Run normal + all attacks + 64-run comparison in one keyless pass.")
     p_rehearse.set_defaults(func=_print_rehearse)
 
     p_doctor = sub.add_parser("doctor", help="Run Civitas dependency, storage, connectivity, and provider diagnostics.")

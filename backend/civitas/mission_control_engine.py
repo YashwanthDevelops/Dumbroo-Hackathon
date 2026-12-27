@@ -33,8 +33,12 @@ from backend.civitas.mission_control_store import MissionControlStore
 from backend.civitas.mission_engine import CivitasMissionEngine
 from backend.civitas.mission_models import (
     AssignmentRecord,
+    BranchMissionRequest,
+    CreateMissionRequest,
     FollowUpRequest,
     MissionAttachment,
+    MissionBranchResponse,
+    MissionAttachmentInput,
     MissionDetail,
     MissionEvent,
     MissionMessage,
@@ -120,6 +124,94 @@ class MissionControlEngine:
         if detail is None:
             raise CivitasNotFoundError(f"Mission '{mission_id}' not found.")
         return detail
+
+    def create_branch(self, mission_id: str, req: BranchMissionRequest) -> MissionBranchResponse:
+        source = self._require_detail(mission_id)
+        constraints = source.mission.constraints.model_copy(deep=True)
+        if req.budget_limit is not None:
+            constraints.budget_limit = req.budget_limit
+        objective = (req.objective or source.mission.objective).strip()
+        name = req.name.strip()
+        if not name:
+            raise CivitasError("Branch name cannot be blank.")
+        if len(objective) < 3:
+            raise CivitasError("Branch objective must contain at least three non-space characters.")
+
+        branch = self._mengine.create_mission(
+            CreateMissionRequest(
+                workspace_id=source.mission.workspace_id,
+                objective=objective,
+                title=f"{source.mission.title} — {name}"[:120],
+                input_mode=source.mission.input_mode,
+                constraints=constraints,
+                attachments=[
+                    MissionAttachmentInput(
+                        filename=attachment.filename,
+                        content_type=attachment.content_type,
+                        content=attachment.content,
+                    )
+                    for attachment in source.attachments
+                ],
+                structured_tasks=[
+                    {
+                        "task_key": assignment.task_key,
+                        "title": assignment.title,
+                        "description": assignment.description,
+                        "kind": assignment.kind,
+                        "required_tools": assignment.required_tools,
+                        "required_skills": assignment.required_skills,
+                        "required_collections": assignment.required_collections,
+                        "depends_on": assignment.depends_on,
+                        "scope_tag": assignment.scope_tag,
+                        "deadline": assignment.deadline,
+                        "estimated_cost": assignment.estimated_cost,
+                    }
+                    for assignment in source.assignments
+                    if assignment.plan_version == source.mission.plan_version
+                    and assignment.status != "invalidated"
+                ] or None,
+                created_by="experiment-runner",
+            )
+        )
+        branch_mission = branch.mission.model_copy(
+            update={
+                "branch_of_mission_id": source.mission.mission_id,
+                "excluded_agent_ids": list(dict.fromkeys(req.excluded_agent_ids)),
+                "created_by": f"experiment:{name}",
+            }
+        )
+        branch_mission = self._mstore.save_mission(branch_mission)
+        meta = self._store.get_metadata(branch_mission.mission_id)
+        meta.operation_mode = "isolated"
+        meta.updated_at = _utc_now()
+        self._store.save_metadata(meta)
+        self._append_control_event(
+            branch_mission,
+            event_type="experiment.branch_created",
+            actor="experiment-runner",
+            summary=f"Created isolated branch '{name}' from mission {mission_id}.",
+            payload={
+                "branch_of_mission_id": mission_id,
+                "name": name,
+                "excluded_agent_ids": branch_mission.excluded_agent_ids,
+                "operation_mode": "isolated",
+            },
+        )
+        fresh = self._require_detail(branch_mission.mission_id)
+        return MissionBranchResponse(
+            mission=fresh.mission,
+            attachments=fresh.attachments,
+            assignments=fresh.assignments,
+            experiment={
+                "name": name,
+                "branch_of_mission_id": mission_id,
+                "operation_mode": "isolated",
+                "excluded_agent_ids": fresh.mission.excluded_agent_ids,
+                "source_budget_used": source.mission.budget_used,
+                "branch_budget_used": fresh.mission.budget_used,
+                "source_checkpoint_seq": source.mission.last_checkpoint_seq,
+            },
+        )
 
     def _elapsed_ms(self, mission: MissionRecord, now_ts: str | None = None) -> int:
         start = _parse_iso(mission.created_at)

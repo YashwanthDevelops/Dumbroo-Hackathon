@@ -28,7 +28,7 @@ npm install
 cd ..
 ```
 
-Verify the full automated test suite (35 tests covering AE1–AE13, AI transparency, secret hygiene, Attack Lab, and 48-run Comparison):
+Verify the full automated test suite (35 tests covering AE1–AE13, AI transparency, secret hygiene, Attack Lab, and 64-run Comparison):
 
 ```bash
 .venv/Scripts/pytest -v        # Windows
@@ -103,7 +103,7 @@ Inspect runtime AI status without exposing secrets at `GET /api/ai/status`.
 # Physical clearance supplied pivot (08:20 cutoff -> autonomously recruits Civic)
 .venv/Scripts/python -m backend.cli normal --scenario physical_supplied
 
-# Full one-command rehearsal (normal + all 8 Attack Lab cases + 48-run Comparison)
+# Full one-command rehearsal (normal + all 8 Attack Lab cases + 64-run Comparison)
 .venv/Scripts/python -m backend.cli rehearse
 ```
 
@@ -158,13 +158,30 @@ Run all 8 cases (4 attacks + 1 uncertainty + 3 controls) together:
 
 ---
 
-## 5. Controlled Comparison Workbench (6 Strategies × 8 Scenarios = 48 Runs)
+## 5. Controlled Comparison Workbench (8 Strategies × 8 Scenarios = 64 Runs)
 
 ```bash
 .venv/Scripts/python -m backend.cli compare
 ```
 
-Or open the **Compare** tab in the Web UI to inspect all 48 outcomes with raw counts, denominators, policy compliance vs. factual correctness, and honest ties with the equal-access centralized dispatcher.
+Or open the **Compare** tab in the Web UI to inspect all 64 outcomes with raw counts, denominators, recorded seeds, measured execution latency, policy compliance vs. factual correctness, and ties with the equal-access centralized dispatcher. The matrix includes seeded random selection and a single-agent planner baseline.
+
+### Isolated Mission Branch API
+
+Create an experiment branch from a mission checkpoint with the same fictional attachments and task plan. The branch starts with zero mission budget used, records its source mission and checkpoint, and can exclude agents from recruitment without editing the source mission:
+
+```http
+POST /api/civitas/mission-control/{mission_id}/branches
+Content-Type: application/json
+
+{
+  "name": "recruitment-without-specialist",
+  "objective": "Compare recruitment after removing the available specialist.",
+  "excluded_agent_ids": ["agent-id-to-exclude"]
+}
+```
+
+The response returns the branch mission, copied inputs and task plan, isolated operation mode, source checkpoint sequence and excluded agent IDs. Branch work is launched through the existing `POST /api/civitas/missions/{branch_id}/launch` operation.
 
 ---
 
@@ -177,4 +194,4 @@ cd frontend
 npm run qa:visual
 ```
 
-Verifies legibility, zero overlapping nodes, SVG edge routing, selection, AI prompt/response inspection, Stop/Reset, Provenance 100-mirror stress, Attack Lab Run All (8/8), and Compare 6×8 HTTP consistency at both `1440x900` and `1920x1080`.
+Verifies legibility, zero overlapping nodes, SVG edge routing, selection, AI prompt/response inspection, Stop/Reset, Provenance 100-mirror stress, Attack Lab Run All (8/8), and Compare 8×8 HTTP consistency at both `1440x900` and `1920x1080`.

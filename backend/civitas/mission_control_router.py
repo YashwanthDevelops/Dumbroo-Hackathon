@@ -14,6 +14,7 @@ from backend.civitas.mission_control_models import (
     MissionReplayResponse,
     RestartCheckReport,
 )
+from backend.civitas.mission_models import BranchMissionRequest, MissionBranchResponse
 from backend.civitas.service import (
     CivitasConflictError,
     CivitasError,
@@ -23,6 +24,21 @@ from backend.civitas.service import (
 
 def create_mission_control_router(engine: MissionControlEngine) -> APIRouter:
     router = APIRouter(prefix="/api/civitas/mission-control", tags=["mission-control"])
+
+    @router.post(
+        "/{mission_id}/branches",
+        response_model=MissionBranchResponse,
+        status_code=201,
+    )
+    def create_mission_branch(
+        mission_id: str, req: BranchMissionRequest
+    ) -> MissionBranchResponse:
+        try:
+            return engine.create_branch(mission_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/{mission_id}", response_model=MissionControlState)
     def get_mission_control_state(mission_id: str) -> MissionControlState:

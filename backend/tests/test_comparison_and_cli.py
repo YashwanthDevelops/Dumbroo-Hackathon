@@ -14,17 +14,17 @@ def _client() -> TestClient:
     return TestClient(create_app(db_path=":memory:"))
 
 
-def test_comparison_api_executes_all_48_runs_under_identical_constraints():
+def test_comparison_api_executes_all_strategy_scenario_pairs_with_execution_metrics():
     client = _client()
     res = client.post("/api/comparison/run")
     assert res.status_code == 200
     data = res.json()
 
-    assert data["total_runs"] == 48
-    assert len(data["strategies"]) == 6
+    assert data["total_runs"] == 64
+    assert len(data["strategies"]) == 8
     assert len(data["scenarios"]) == 8
-    assert len(data["cells"]) == 48
-    assert len(data["summaries"]) == 6
+    assert len(data["cells"]) == 64
+    assert len(data["summaries"]) == 8
 
     expected_strategies = {
         "three_witnesses",
@@ -33,6 +33,8 @@ def test_comparison_api_executes_all_48_runs_under_identical_constraints():
         "capability_only",
         "independent_source_pref",
         "centralized_dispatcher",
+        "random",
+        "single_agent",
     }
     assert {s["id"] for s in data["strategies"]} == expected_strategies
 
@@ -50,12 +52,33 @@ def test_comparison_api_executes_all_48_runs_under_identical_constraints():
 
     # Every (strategy, scenario) pair appears exactly once
     pairs = {(c["strategy_id"], c["scenario_id"]) for c in data["cells"]}
-    assert len(pairs) == 48
+    assert len(pairs) == 64
+    assert all(cell["seed"] >= 0 for cell in data["cells"])
+    assert all(cell["latency_ms"] >= 1 for cell in data["cells"])
+    assert all(cell["intervention_count"] >= 0 for cell in data["cells"])
+    assert all(cell["failure_count"] in (0, 1) for cell in data["cells"])
 
-    # GET /api/comparison returns the same 48-run structure
+    # GET /api/comparison returns the same 64-run structure
     res_get = client.get("/api/comparison")
     assert res_get.status_code == 200
-    assert res_get.json()["total_runs"] == 48
+    assert res_get.json()["total_runs"] == 64
+
+
+def test_comparison_random_strategy_is_repeatable_for_each_recorded_seed():
+    client = _client()
+    first = client.post("/api/comparison/run").json()
+    second = client.post("/api/comparison/run").json()
+    first_random = {
+        cell["scenario_id"]: (cell["seed"], cell["selected_provider_id"], cell["recommended_route_id"])
+        for cell in first["cells"]
+        if cell["strategy_id"] == "random"
+    }
+    second_random = {
+        cell["scenario_id"]: (cell["seed"], cell["selected_provider_id"], cell["recommended_route_id"])
+        for cell in second["cells"]
+        if cell["strategy_id"] == "random"
+    }
+    assert first_random == second_random
 
 
 def test_comparison_raw_counts_denominators_and_strategy_contrasts():
@@ -167,10 +190,10 @@ def test_keyless_judge_cli_normal_attack_and_compare():
     assert suite_data["all_passed"] is True
     assert suite_data["total"] == 8
 
-    # 4. Full 48-run comparison table
+    # 4. Full 64-run comparison table
     cmp_proc = _run_cli(["compare", "--json"])
     assert cmp_proc.returncode == 0, cmp_proc.stderr
     cmp_data = json.loads(cmp_proc.stdout)
-    assert cmp_data["total_runs"] == 48
-    assert len(cmp_data["cells"]) == 48
-    assert len(cmp_data["summaries"]) == 6
+    assert cmp_data["total_runs"] == 64
+    assert len(cmp_data["cells"]) == 64
+    assert len(cmp_data["summaries"]) == 8

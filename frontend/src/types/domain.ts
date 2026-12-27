@@ -378,7 +378,9 @@ export type StrategyId =
   | "highest_reputation"
   | "capability_only"
   | "independent_source_pref"
-  | "centralized_dispatcher";
+  | "centralized_dispatcher"
+  | "random"
+  | "single_agent";
 
 export type CellTint = "good" | "warn" | "bad" | "neutral";
 
@@ -406,6 +408,7 @@ export interface ComparisonScenarioMeta {
   feasible_route_achievable: boolean;
   expected_optimal_route_id: string | null;
   concealed_common_error: boolean;
+  seed: number;
 }
 
 export interface ComparisonCell {
@@ -413,6 +416,10 @@ export interface ComparisonCell {
   strategy_name: string;
   scenario_id: string;
   scenario_name: string;
+  seed: number;
+  latency_ms: number;
+  intervention_count: number;
+  failure_count: number;
   disposition: "recommend" | "escalate";
   recommended_route_id: string | null;
   recommended_route_name: string | null;

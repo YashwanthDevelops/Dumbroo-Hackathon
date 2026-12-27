@@ -61,6 +61,8 @@ class CivitasMissionStore:
                 recovery_needed INTEGER NOT NULL DEFAULT 0,
                 cycles_used INTEGER NOT NULL DEFAULT 0,
                 created_by TEXT NOT NULL,
+                branch_of_mission_id TEXT,
+                excluded_agent_ids_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -216,6 +218,15 @@ class CivitasMissionStore:
                 ON civitas_mission_events(mission_id, seq);
             """
         )
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(civitas_missions)")
+        }
+        if "branch_of_mission_id" not in columns:
+            self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN branch_of_mission_id TEXT")
+        if "excluded_agent_ids_json" not in columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_missions ADD COLUMN excluded_agent_ids_json TEXT NOT NULL DEFAULT '[]'"
+            )
         self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -244,6 +255,8 @@ class CivitasMissionStore:
             recovery_needed=bool(row["recovery_needed"]),
             cycles_used=int(row["cycles_used"]),
             created_by=row["created_by"],
+            branch_of_mission_id=row["branch_of_mission_id"],
+            excluded_agent_ids=json.loads(row["excluded_agent_ids_json"] or "[]"),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -256,9 +269,9 @@ class CivitasMissionStore:
                 plan_version, constraints_json, budget_used, ambiguity_flags_json,
                 clarification_prompt, plan_summary, plan_versions_json, final_synthesis,
                 last_checkpoint_seq, recovery_needed, cycles_used, created_by,
-                created_at, updated_at
+                branch_of_mission_id, excluded_agent_ids_json, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(mission_id) DO UPDATE SET
                 title = excluded.title,
                 objective = excluded.objective,
@@ -274,6 +287,8 @@ class CivitasMissionStore:
                 last_checkpoint_seq = excluded.last_checkpoint_seq,
                 recovery_needed = excluded.recovery_needed,
                 cycles_used = excluded.cycles_used,
+                branch_of_mission_id = excluded.branch_of_mission_id,
+                excluded_agent_ids_json = excluded.excluded_agent_ids_json,
                 updated_at = excluded.updated_at
             """,
             (
@@ -295,6 +310,8 @@ class CivitasMissionStore:
                 int(m.recovery_needed),
                 m.cycles_used,
                 m.created_by,
+                m.branch_of_mission_id,
+                json.dumps(m.excluded_agent_ids),
                 m.created_at,
                 m.updated_at,
             ),

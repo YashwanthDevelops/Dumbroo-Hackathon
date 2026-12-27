@@ -255,6 +255,8 @@ class MissionRecord(BaseModel):
     recovery_needed: bool = False
     cycles_used: int = 0
     created_by: str = "coordinator-human"
+    branch_of_mission_id: str | None = None
+    excluded_agent_ids: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
 
@@ -283,6 +285,20 @@ class CreateMissionRequest(BaseModel):
     structured_tasks: list[dict[str, Any]] | None = None
     auto_launch: bool = False
     created_by: str = "coordinator-human"
+
+
+class BranchMissionRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    objective: str | None = Field(default=None, min_length=3, max_length=3000)
+    excluded_agent_ids: list[str] = Field(default_factory=list, max_length=20)
+    budget_limit: int | None = Field(default=None, ge=0, le=500)
+
+
+class MissionBranchResponse(BaseModel):
+    mission: MissionRecord
+    attachments: list[MissionAttachment]
+    assignments: list[AssignmentRecord]
+    experiment: dict[str, Any]
 
 
 class UpdatePlanPreviewRequest(BaseModel):

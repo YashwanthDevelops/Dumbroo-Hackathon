@@ -39,7 +39,7 @@ All numbers below come directly from executing `python -m backend.cli rehearse`,
 | `control_fresh_obligation` | Control | AE11 | PASSED | +5 | 0 | New verified obligation earns `+5` exactly once |
 | `control_matching_eastbound` | Control | AE12 | PASSED | +5 | 0 | Matching eastbound evidence accepted (`+5`) |
 
-### Controlled Comparison — 6 Strategies × 8 Scenarios (48 Runs, Identical Constraints)
+### Controlled Comparison — 8 Strategies × 8 Scenarios (64 Runs, Identical Constraints)
 
 | Strategy | Supported Completions | Unsupported Recs | Unnecessary Escalations | Factual Errors | Missed Opps | Policy Compliant | Inquiries Used | Ties w/ Centralized |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -49,8 +49,10 @@ All numbers below come directly from executing `python -m backend.cli rehearse`,
 | Capability Only | 6/7 | 1/8 | 0/7 | 1/8 | 1/7 | 7/8 | 6/8 | 7/8 |
 | Indep. Source | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 7/8 | 8/8 |
 | Centralized | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 6/8 | 8/8 |
+| Seeded Random | 3/7 | 0/8 | 4/7 | 1/8 | 4/7 | 4/8 | 8/8 | 4/8 |
+| Single Agent | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 6/8 | 8/8 |
 
-**Honest takeaways:** Three Witnesses ties the equal-access Centralized baseline (`8/8`) while outperforming Report Majority (`0/7`), Highest Reputation (`3/7`), and Capability Only (`6/7`, which fails on revoked access), and saves 1 inquiry over Indep. Source (`6/8` vs `7/8`). On **Concealed Common Error**, every compliant strategy records `1/8` factual error—demonstrating honestly that recorded ancestry cannot prove physical independence.
+**Honest takeaways:** Three Witnesses ties the equal-access Centralized and Single Agent baselines (`8/8`), while outperforming Report Majority (`0/7`), Highest Reputation (`3/7`), Capability Only (`6/7`, which fails on revoked access), and seeded random selection (`3/7`). It saves 1 inquiry over Indep. Source (`6/8` vs `7/8`). Every strategy still records one factual error on **Concealed Common Error**, demonstrating that recorded ancestry cannot prove physical independence. Each run records its deterministic seed, measured latency, inquiry cost, intervention count and failures.
 
 ---
 
