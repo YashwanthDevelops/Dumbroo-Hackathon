@@ -4,16 +4,20 @@ import { useNetworkStore } from "../store/useNetworkStore";
 export function ScenarioSidebar() {
   const {
     run,
+    previousRun,
     scenarios,
     arrivalCutoff,
     inquiryBudget,
+    presuppliedAuthorization,
+    presuppliedPhysicalStatus,
+    combinedRiversideProvider,
     activeScenarioId,
     createFreshRun,
     isBusy,
   } = useNetworkStore();
 
   return (
-    <aside className="flex w-48 shrink-0 flex-col gap-4 border-r border-[#E8E8EC] bg-[#F8F8F9] px-2.5 py-3">
+    <aside className="flex w-52 shrink-0 flex-col gap-3.5 overflow-y-auto border-r border-[#E8E8EC] bg-[#F8F8F9] px-2.5 py-3">
       {/* Scenario Controls */}
       <div>
         <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
@@ -65,6 +69,46 @@ export function ScenarioSidebar() {
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Pre-supplied evidence & combined provider toggles */}
+          <div className="mt-0.5 flex flex-col gap-1.5 border-t border-[#F0F0F3] pt-2">
+            <label className="flex cursor-pointer items-center justify-between text-[11px] text-[#52525B]">
+              <span>Auth supplied</span>
+              <input
+                type="checkbox"
+                disabled={isBusy}
+                checked={presuppliedAuthorization}
+                onChange={(e) =>
+                  void createFreshRun({ presuppliedAuthorization: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[#4F46E5]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-[11px] text-[#52525B]">
+              <span>Road clear</span>
+              <input
+                type="checkbox"
+                disabled={isBusy}
+                checked={presuppliedPhysicalStatus}
+                onChange={(e) =>
+                  void createFreshRun({ presuppliedPhysicalStatus: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[#4F46E5]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-[11px] text-[#52525B]">
+              <span>Combined Atlas</span>
+              <input
+                type="checkbox"
+                disabled={isBusy}
+                checked={combinedRiversideProvider}
+                onChange={(e) =>
+                  void createFreshRun({ combinedRiversideProvider: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[#4F46E5]"
+              />
+            </label>
           </div>
         </div>
       </div>
@@ -121,6 +165,33 @@ export function ScenarioSidebar() {
         </div>
       </div>
 
+      {/* Previous Run Comparison */}
+      {previousRun && (
+        <div>
+          <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+            Previous Run
+          </div>
+          <div className="rounded-lg border border-[#E4E4E7] bg-white p-2 text-[10.5px]">
+            <div className="flex items-center justify-between font-mono text-[10px] text-[#71717A]">
+              <span>{previousRun.arrival_cutoff} · B{previousRun.inquiry_budget}</span>
+              <span className="uppercase">{previousRun.status}</span>
+            </div>
+            <div className="mt-1 font-semibold text-[#111827]">
+              {previousRun.recommendation?.disposition === "recommend"
+                ? `${previousRun.recommendation.route_name} (${previousRun.recommendation.predicted_eta})`
+                : previousRun.recommendation?.disposition === "escalate"
+                  ? "Escalated"
+                  : previousRun.status}
+            </div>
+            <div className="mt-0.5 text-[10px] text-[#71717A]">
+              {previousRun.obligations.length > 0
+                ? `Asked: ${previousRun.obligations.map((o) => o.provider_id).join(" → ")}`
+                : "0 inquiries used"}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Scenarios List */}
       <div>
         <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
@@ -139,6 +210,9 @@ export function ScenarioSidebar() {
                     scenarioId: sc.id,
                     arrivalCutoff: sc.arrival_cutoff as "08:30" | "08:20",
                     inquiryBudget: sc.inquiry_budget as 1 | 2,
+                    presuppliedAuthorization: Boolean(sc.presupplied_authorization),
+                    presuppliedPhysicalStatus: Boolean(sc.presupplied_physical_status),
+                    combinedRiversideProvider: Boolean(sc.combined_riverside_provider),
                   })
                 }
                 className={`flex items-center justify-between rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors ${

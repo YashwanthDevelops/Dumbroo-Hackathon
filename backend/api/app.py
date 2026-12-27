@@ -1,13 +1,21 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.domain.engine import InvestigationEngine
-from backend.domain.models import LedgerEntry, RunEvent, RunState, SignedEnvelope
+from backend.domain.models import (
+    EvaluationReport,
+    LedgerEntry,
+    Observation,
+    Report,
+    RunEvent,
+    RunState,
+    SignedEnvelope,
+)
 from backend.storage.sqlite_store import SQLiteRunStore
 
 
@@ -15,6 +23,12 @@ class CreateRunRequest(BaseModel):
     scenario_id: str = "reference_morning"
     arrival_cutoff: str | None = None
     inquiry_budget: int | None = None
+    presupplied_authorization: bool | None = None
+    presupplied_physical_status: bool | None = None
+    combined_riverside_provider: bool | None = None
+    concealed_common_error: bool | None = None
+    presupplied_observations: list[Observation] | None = None
+    presupplied_reports: list[Report] | None = None
     rename_map: dict[str, str] | None = None
     permission_overrides: dict[str, list[str]] | None = None
     shuffle_seed: int | None = None
@@ -22,6 +36,25 @@ class CreateRunRequest(BaseModel):
 
 class UpdatePermissionsRequest(BaseModel):
     permissions: list[str] = Field(default_factory=list)
+
+
+class ApplyCorrectionRequest(BaseModel):
+    observation: Observation
+    reason: str | None = None
+
+
+class InjectMirrorsRequest(BaseModel):
+    count: int = Field(default=100, ge=1, le=500)
+    origin_id: str = "OBS-001"
+
+
+class AddDistinctObservationRequest(BaseModel):
+    observation: Observation | None = None
+    report: Report | None = None
+
+
+class InjectBrokenAncestryRequest(BaseModel):
+    mode: Literal["missing", "cycle"] = "missing"
 
 
 def create_app(db_path: str = ":memory:") -> FastAPI:
@@ -56,6 +89,12 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
             scenario_id=body.scenario_id,
             arrival_cutoff=body.arrival_cutoff,
             inquiry_budget=body.inquiry_budget,
+            presupplied_authorization=body.presupplied_authorization,
+            presupplied_physical_status=body.presupplied_physical_status,
+            combined_riverside_provider=body.combined_riverside_provider,
+            concealed_common_error=body.concealed_common_error,
+            presupplied_observations=body.presupplied_observations,
+            presupplied_reports=body.presupplied_reports,
             rename_map=body.rename_map,
             permission_overrides=body.permission_overrides,
             shuffle_seed=body.shuffle_seed,
@@ -133,6 +172,60 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
             state = engine.update_agent_permissions(run_id, agent_id, req.permissions)
             store.save_run(state)
             return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/corrections", response_model=RunState)
+    def apply_correction(run_id: str, req: ApplyCorrectionRequest) -> RunState:
+        try:
+            state = engine.apply_correction(run_id, req.observation, reason=req.reason)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/provenance/mirrors", response_model=RunState)
+    def inject_mirrors(run_id: str, req: InjectMirrorsRequest | None = None) -> RunState:
+        body = req or InjectMirrorsRequest()
+        try:
+            state = engine.inject_stale_mirrors(
+                run_id, count=body.count, origin_id=body.origin_id
+            )
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/provenance/distinct-observation", response_model=RunState)
+    def add_distinct_observation(
+        run_id: str, req: AddDistinctObservationRequest | None = None
+    ) -> RunState:
+        body = req or AddDistinctObservationRequest()
+        try:
+            state = engine.add_distinct_observation(
+                run_id, observation=body.observation, report=body.report
+            )
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/provenance/broken-ancestry", response_model=RunState)
+    def inject_broken_ancestry(
+        run_id: str, req: InjectBrokenAncestryRequest | None = None
+    ) -> RunState:
+        body = req or InjectBrokenAncestryRequest()
+        try:
+            state = engine.inject_broken_ancestry(run_id, mode=body.mode)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/runs/{run_id}/evaluation", response_model=EvaluationReport)
+    def evaluate_run(run_id: str) -> EvaluationReport:
+        try:
+            return engine.evaluate_run(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

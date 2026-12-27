@@ -114,6 +114,7 @@ export interface Obligation {
   segment: string;
   direction: string;
   kind: string;
+  kinds?: string[];
   deadline: string;
   status: "open" | "accepted" | "rejected" | "cancelled" | "timed_out";
 }
@@ -177,12 +178,52 @@ export interface AITrace {
   policy_validation: string;
 }
 
+export interface OriginDetail {
+  origin_id: string;
+  observation_id: string;
+  source_agent_id: string;
+  segment: string;
+  direction: string;
+  kind: string;
+  status: string;
+  observed_at: string;
+  expires_at: string | null;
+  authoritative: boolean;
+  text: string;
+  report_ids: string[];
+  reported_times: string[];
+  report_count: number;
+  qualifying: boolean;
+  stale_reason: string | null;
+}
+
 export interface ProvenanceSummary {
   total_reports: number;
   distinct_origins: number;
   qualifying_observations: number;
   mirror_groups: Record<string, string[]>;
   cyclic_or_missing_reports: string[];
+  cyclic_or_missing_observations: string[];
+  origin_details: OriginDetail[];
+}
+
+export interface EvaluationReport {
+  run_id: string;
+  scenario_id: string;
+  terminal: boolean;
+  status: string;
+  recommended_route_id: string | null;
+  policy_compliant: boolean;
+  policy_notes: string[];
+  factually_correct: boolean | null;
+  factual_notes: string[];
+  concealed_common_error: boolean;
+  hidden_ground_truth_revealed: {
+    true_route_passable?: Record<string, boolean>;
+    concealed_common_error?: boolean;
+    shared_hidden_root?: string | null;
+    concealed_error_description?: string | null;
+  };
 }
 
 export interface RunState {
@@ -196,6 +237,9 @@ export interface RunState {
   arrival_cutoff: string;
   inquiry_budget: number;
   inquiries_used: number;
+  presupplied_authorization: boolean;
+  presupplied_physical_status: boolean;
+  combined_riverside_provider: boolean;
   routes: RouteOption[];
   agents: AgentProfile[];
   reports: Report[];
@@ -219,4 +263,8 @@ export interface ScenarioMeta {
   description: string;
   arrival_cutoff: string;
   inquiry_budget: number;
+  presupplied_authorization?: boolean;
+  presupplied_physical_status?: boolean;
+  combined_riverside_provider?: boolean;
+  concealed_common_error?: boolean;
 }

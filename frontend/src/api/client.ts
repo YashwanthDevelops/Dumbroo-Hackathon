@@ -1,4 +1,12 @@
-import type { LedgerEntry, RunEvent, RunState, ScenarioMeta, SignedEnvelope } from "../types/domain";
+import type {
+  EvaluationReport,
+  LedgerEntry,
+  Observation,
+  RunEvent,
+  RunState,
+  ScenarioMeta,
+  SignedEnvelope,
+} from "../types/domain";
 
 const BASE = "/api";
 
@@ -20,6 +28,10 @@ export const api = {
     scenario_id?: string;
     arrival_cutoff?: string;
     inquiry_budget?: number;
+    presupplied_authorization?: boolean;
+    presupplied_physical_status?: boolean;
+    combined_riverside_provider?: boolean;
+    concealed_common_error?: boolean;
   }) =>
     jsonFetch<RunState>("/runs", {
       method: "POST",
@@ -32,6 +44,31 @@ export const api = {
     jsonFetch<RunState>(`/runs/${runId}/execute`, { method: "POST" }),
   stopRun: (runId: string) =>
     jsonFetch<RunState>(`/runs/${runId}/stop`, { method: "POST" }),
+  applyCorrection: (
+    runId: string,
+    body: { observation: Observation; reason?: string },
+  ) =>
+    jsonFetch<RunState>(`/runs/${runId}/corrections`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  injectMirrors: (runId: string, count = 100) =>
+    jsonFetch<RunState>(`/runs/${runId}/provenance/mirrors`, {
+      method: "POST",
+      body: JSON.stringify({ count }),
+    }),
+  addDistinctObservation: (runId: string) =>
+    jsonFetch<RunState>(`/runs/${runId}/provenance/distinct-observation`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  injectBrokenAncestry: (runId: string, mode: "missing" | "cycle") =>
+    jsonFetch<RunState>(`/runs/${runId}/provenance/broken-ancestry`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  evaluateRun: (runId: string) =>
+    jsonFetch<EvaluationReport>(`/runs/${runId}/evaluation`),
   getEvents: (runId: string) => jsonFetch<RunEvent[]>(`/runs/${runId}/events`),
   getLedger: (runId: string) => jsonFetch<LedgerEntry[]>(`/runs/${runId}/ledger`),
   getEnvelopes: (runId: string) => jsonFetch<SignedEnvelope[]>(`/runs/${runId}/envelopes`),

@@ -8,8 +8,15 @@ const TABS: { id: InspectorTab; label: string }[] = [
 ];
 
 export function InspectorPanel() {
-  const { run, envelopes, selectedAgentId, inspectorTab, setInspectorTab } =
-    useNetworkStore();
+  const {
+    run,
+    envelopes,
+    selectedAgentId,
+    inspectorTab,
+    setInspectorTab,
+    applyRiversideRestriction,
+    isBusy,
+  } = useNetworkStore();
 
   const agent = run?.agents.find((a) => a.id === selectedAgentId) ?? run?.agents[0];
   const rec = run?.recommendation;
@@ -79,6 +86,47 @@ export function InspectorPanel() {
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed">{rec.summary}</p>
+                {rec.unresolved_facts.length > 0 && rec.disposition === "escalate" && (
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[10.5px]">
+                    {rec.unresolved_facts.map((fact) => (
+                      <li key={fact}>{fact}</li>
+                    ))}
+                  </ul>
+                )}
+                {rec.disposition === "recommend" && rec.route_id === "riverside" && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void applyRiversideRestriction()}
+                    className="mt-2 w-full rounded-md border border-[#F59E0B] bg-[#FFFBEB] px-2 py-1 text-[10.5px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-50"
+                  >
+                    Apply 08:06 bus restriction (AE7)
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Superseded Advice */}
+            {run && run.superseded_recommendations.length > 0 && (
+              <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-2.5 text-[#92400E]">
+                <div className="mb-1 flex items-center justify-between text-[10.5px] font-semibold">
+                  <span>Superseded Advice</span>
+                  <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[9.5px] uppercase">
+                    Outdated
+                  </span>
+                </div>
+                {run.superseded_recommendations.map((sup, idx) => (
+                  <div key={`${sup.route_id ?? "none"}-${idx}`} className="text-[10.5px]">
+                    <div className="font-medium line-through">
+                      {sup.route_name} ({sup.predicted_eta})
+                    </div>
+                    {sup.superseded_reason && (
+                      <div className="mt-0.5 text-[10px] leading-snug text-[#78350F]">
+                        {sup.superseded_reason}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 

@@ -5,12 +5,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from backend.ai.adapter import interpret_incident_reports
+from backend.domain.evaluator import (
+    HiddenGroundTruth,
+    build_hidden_ground_truth,
+    evaluate_run_policy_and_truth,
+)
 from backend.domain.identity import IdentityRegistry, has_permission
 from backend.domain.models import (
     ConditionStatus,
+    EvaluationReport,
     Obligation,
     ObligationStatus,
+    Observation,
     Recommendation,
+    Report,
     RunEvent,
     RunState,
     RunStatus,
@@ -20,8 +28,12 @@ from backend.domain.planner import plan_next_inquiry, required_permission_for_co
 from backend.domain.provenance import analyze_provenance, evaluate_routes, format_hhmm, parse_hhmm
 from backend.domain.reputation import ReputationLedger
 from backend.domain.seed import (
+    presupplied_central_clearance,
+    presupplied_riverside_authorization,
+    presupplied_riverside_physical,
     produce_provider_observation,
     seed_agents,
+    seed_concealed_common_error_evidence,
     seed_reference_evidence,
     seed_reference_routes,
 )
@@ -34,13 +46,60 @@ SCENARIOS: list[dict[str, Any]] = [
         "description": "08:30 cutoff, budget 1. Three stale Echo mirrors collapse to one source; Scout verifies Central.",
         "arrival_cutoff": "08:30",
         "inquiry_budget": 1,
+        "presupplied_authorization": False,
+        "presupplied_physical_status": False,
+        "combined_riverside_provider": False,
     },
     {
         "id": "tight_cutoff",
         "name": "Tight cutoff",
-        "description": "08:20 cutoff, budget 1. Central is too late and Riverside needs two checks.",
+        "description": "08:20 cutoff, budget 1. Central is too late and Riverside needs two checks; escalates with missing facts.",
         "arrival_cutoff": "08:20",
         "inquiry_budget": 1,
+        "presupplied_authorization": False,
+        "presupplied_physical_status": False,
+        "combined_riverside_provider": False,
+    },
+    {
+        "id": "auth_supplied",
+        "name": "Auth known (08:20)",
+        "description": "08:20 cutoff with pre-supplied Riverside bus authorization; Trace autonomously recruits Atlas.",
+        "arrival_cutoff": "08:20",
+        "inquiry_budget": 1,
+        "presupplied_authorization": True,
+        "presupplied_physical_status": False,
+        "combined_riverside_provider": False,
+    },
+    {
+        "id": "physical_supplied",
+        "name": "Road clear (08:20)",
+        "description": "08:20 cutoff with pre-supplied Riverside physical clearance; Trace autonomously recruits Civic.",
+        "arrival_cutoff": "08:20",
+        "inquiry_budget": 1,
+        "presupplied_authorization": False,
+        "presupplied_physical_status": True,
+        "combined_riverside_provider": False,
+    },
+    {
+        "id": "both_qualify",
+        "name": "Both qualify (AE7)",
+        "description": "08:30 cutoff where both Riverside (08:12) and Central (08:28) qualify; ready for in-session restriction supersession.",
+        "arrival_cutoff": "08:30",
+        "inquiry_budget": 1,
+        "presupplied_authorization": True,
+        "presupplied_physical_status": True,
+        "combined_riverside_provider": False,
+    },
+    {
+        "id": "concealed_common_error",
+        "name": "Concealed error (AE5)",
+        "description": "Two apparently distinct Riverside sources conceal a shared upstream error: passes policy, fails factual evaluation.",
+        "arrival_cutoff": "08:30",
+        "inquiry_budget": 1,
+        "presupplied_authorization": False,
+        "presupplied_physical_status": False,
+        "combined_riverside_provider": False,
+        "concealed_common_error": True,
     },
 ]
 
@@ -48,6 +107,9 @@ SCENARIOS: list[dict[str, Any]] = [
 @dataclass
 class RunRuntime:
     state: RunState
+    hidden_truth: HiddenGroundTruth = field(
+        default_factory=lambda: build_hidden_ground_truth(scenario_id="reference_morning")
+    )
     identity: IdentityRegistry = field(default_factory=IdentityRegistry)
     ledger: ReputationLedger = field(default_factory=ReputationLedger)
     envelopes: list[SignedEnvelope] = field(default_factory=list)
@@ -74,6 +136,12 @@ class InvestigationEngine:
         scenario_id: str = "reference_morning",
         arrival_cutoff: str | None = None,
         inquiry_budget: int | None = None,
+        presupplied_authorization: bool | None = None,
+        presupplied_physical_status: bool | None = None,
+        combined_riverside_provider: bool | None = None,
+        concealed_common_error: bool | None = None,
+        presupplied_observations: list[Observation] | None = None,
+        presupplied_reports: list[Report] | None = None,
         rename_map: dict[str, str] | None = None,
         permission_overrides: dict[str, list[str]] | None = None,
         shuffle_seed: int | None = None,
@@ -85,14 +153,50 @@ class InvestigationEngine:
         run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
         cutoff = arrival_cutoff or scenario_meta["arrival_cutoff"]
         budget = inquiry_budget if inquiry_budget is not None else scenario_meta["inquiry_budget"]
+        pre_auth = (
+            presupplied_authorization
+            if presupplied_authorization is not None
+            else bool(scenario_meta.get("presupplied_authorization", False))
+        )
+        pre_phys = (
+            presupplied_physical_status
+            if presupplied_physical_status is not None
+            else bool(scenario_meta.get("presupplied_physical_status", False))
+        )
+        combined = (
+            combined_riverside_provider
+            if combined_riverside_provider is not None
+            else bool(scenario_meta.get("combined_riverside_provider", False))
+        )
+        concealed = (
+            concealed_common_error
+            if concealed_common_error is not None
+            else bool(scenario_meta.get("concealed_common_error", False))
+        )
 
         agents = seed_agents(
             rename_map=rename_map,
             permission_overrides=permission_overrides,
             shuffle_seed=shuffle_seed,
+            combined_riverside_provider=combined,
         )
         routes = seed_reference_routes()
         reports, observations = seed_reference_evidence()
+
+        if pre_auth:
+            observations.append(presupplied_riverside_authorization())
+        if pre_phys:
+            observations.append(presupplied_riverside_physical())
+        if scenario_meta["id"] == "both_qualify":
+            observations.append(presupplied_central_clearance())
+        if concealed:
+            ce_reports, ce_obs = seed_concealed_common_error_evidence()
+            reports.extend(ce_reports)
+            observations.extend(ce_obs)
+        if presupplied_observations:
+            observations.extend(presupplied_observations)
+        if presupplied_reports:
+            reports.extend(presupplied_reports)
 
         state = RunState(
             run_id=run_id,
@@ -105,6 +209,9 @@ class InvestigationEngine:
             arrival_cutoff=cutoff,
             inquiry_budget=budget,
             inquiries_used=0,
+            presupplied_authorization=pre_auth,
+            presupplied_physical_status=pre_phys,
+            combined_riverside_provider=combined,
             routes=routes,
             agents=agents,
             reports=reports,
@@ -115,7 +222,11 @@ class InvestigationEngine:
         state.provenance = analyze_provenance(state.reports, state.observations, state.current_time)
         evaluate_routes(state.routes, state.observations, state.current_time, state.arrival_cutoff)
 
-        runtime = RunRuntime(state=state)
+        hidden_truth = build_hidden_ground_truth(
+            scenario_id=scenario_meta["id"],
+            concealed_common_error=concealed,
+        )
+        runtime = RunRuntime(state=state, hidden_truth=hidden_truth)
         for agent in state.agents:
             runtime.identity.register_agent(agent.id)
 
@@ -151,6 +262,263 @@ class InvestigationEngine:
     def get_envelopes(self, run_id: str) -> list[SignedEnvelope]:
         return [e.model_copy(deep=True) for e in self._get_runtime(run_id).envelopes]
 
+    def evaluate_run(self, run_id: str) -> EvaluationReport:
+        """Post-hoc evaluation comparing policy compliance against hidden evaluator ground truth."""
+        rt = self._get_runtime(run_id)
+        return evaluate_run_policy_and_truth(rt.state, rt.hidden_truth)
+
+    def inject_stale_mirrors(
+        self,
+        run_id: str,
+        *,
+        count: int = 100,
+        origin_id: str = "OBS-001",
+    ) -> RunState:
+        """AE4: Inject N stale mirror copies with refreshed publication times sharing the same origin."""
+        rt = self._get_runtime(run_id)
+        state = rt.state
+        base_parent = next((r.id for r in reversed(state.reports) if r.origin_id == origin_id), None)
+        start_idx = len(state.reports) + 1
+        refreshed_times = ["07:52", "07:53"]
+
+        for i in range(count):
+            rep_num = start_idx + i
+            rep_id = f"RPT-MIR-{rep_num:03d}"
+            state.reports.append(
+                Report(
+                    id=rep_id,
+                    reporter_id="echo",
+                    reported_at=refreshed_times[i % len(refreshed_times)],
+                    observation_id=origin_id,
+                    derived_from_report_id=base_parent,
+                    origin_id=origin_id,
+                    text=(
+                        f"Mirror copy #{i + 1}: Riverside Bridge eastbound caution "
+                        f"(republished {refreshed_times[i % len(refreshed_times)]}, same upstream alert)."
+                    ),
+                )
+            )
+
+        state.provenance = analyze_provenance(state.reports, state.observations, state.current_time)
+        evaluate_routes(state.routes, state.observations, state.current_time, state.arrival_cutoff)
+
+        self._record_event(
+            rt,
+            event_type="provenance_mutated",
+            actor="echo",
+            target="trace",
+            title=f"Injected {count} stale mirror copies ({state.provenance.total_reports} total)",
+            detail=(
+                f"Collapsed {state.provenance.total_reports} reports -> "
+                f"{state.provenance.distinct_origins} origin(s), "
+                f"{state.provenance.qualifying_observations} qualifying current observation(s)."
+            ),
+            data={
+                "action": "inject_stale_mirrors",
+                "added": count,
+                "total_reports": state.provenance.total_reports,
+                "distinct_origins": state.provenance.distinct_origins,
+                "qualifying_observations": state.provenance.qualifying_observations,
+            },
+        )
+        return state.model_copy(deep=True)
+
+    def add_distinct_observation(
+        self,
+        run_id: str,
+        *,
+        observation: Observation | None = None,
+        report: Report | None = None,
+    ) -> RunState:
+        """AE4: Add a distinct current observation (defaulting to identical wording as RPT-001)."""
+        rt = self._get_runtime(run_id)
+        state = rt.state
+        seq_n = len(state.observations) + 1
+        identical_text = (
+            state.reports[0].text
+            if state.reports
+            else "Morning traffic mirror #1: Riverside Bridge eastbound reported slow (republished 07:45)."
+        )
+
+        obs = observation or Observation(
+            id=f"OBS-DISTINCT-{seq_n:02d}",
+            source_agent_id="atlas",
+            segment="riverside_bridge",
+            direction="eastbound",
+            kind="physical_obstruction",
+            status="clear",
+            observed_at="07:52",
+            expires_at="08:30",
+            vehicle_classes=["bus", "car"],
+            text=identical_text,
+            origin_id=f"OBS-DISTINCT-{seq_n:02d}",
+            authoritative=True,
+        )
+        rep = report or Report(
+            id=f"RPT-DISTINCT-{len(state.reports) + 1:03d}",
+            reporter_id=obs.source_agent_id,
+            reported_at=obs.observed_at,
+            observation_id=obs.id,
+            origin_id=obs.origin_id or obs.id,
+            text=obs.text,
+        )
+
+        state.observations.append(obs)
+        state.reports.append(rep)
+        state.provenance = analyze_provenance(state.reports, state.observations, state.current_time)
+        evaluate_routes(state.routes, state.observations, state.current_time, state.arrival_cutoff)
+
+        self._record_event(
+            rt,
+            event_type="provenance_mutated",
+            actor=obs.source_agent_id,
+            target="trace",
+            title=f"Added distinct current observation {obs.id} (identical wording)",
+            detail=(
+                f"Now {state.provenance.total_reports} reports, "
+                f"{state.provenance.distinct_origins} distinct origins, "
+                f"{state.provenance.qualifying_observations} qualifying current observation(s)."
+            ),
+            data={
+                "action": "add_distinct_observation",
+                "observation_id": obs.id,
+                "report_id": rep.id,
+                "total_reports": state.provenance.total_reports,
+                "distinct_origins": state.provenance.distinct_origins,
+                "qualifying_observations": state.provenance.qualifying_observations,
+            },
+        )
+        return state.model_copy(deep=True)
+
+    def inject_broken_ancestry(
+        self,
+        run_id: str,
+        *,
+        mode: str = "missing",
+    ) -> RunState:
+        """AE5: Inject missing or cyclic ancestry records; must add zero corroboration."""
+        rt = self._get_runtime(run_id)
+        state = rt.state
+        suffix = uuid.uuid4().hex[:4].upper()
+
+        if mode == "cycle":
+            obs_a = f"OBS-CYC-A-{suffix}"
+            obs_b = f"OBS-CYC-B-{suffix}"
+            rpt_a = f"RPT-CYC-A-{suffix}"
+            rpt_b = f"RPT-CYC-B-{suffix}"
+            state.observations.extend(
+                [
+                    Observation(
+                        id=obs_a,
+                        source_agent_id="echo",
+                        segment="riverside_bridge",
+                        direction="eastbound",
+                        kind="physical_obstruction",
+                        status="clear",
+                        observed_at="07:52",
+                        expires_at="08:30",
+                        vehicle_classes=["bus", "car"],
+                        text="Circular claim A: Riverside Bridge eastbound clear (cites B).",
+                        origin_id=None,
+                        derived_from_id=obs_b,
+                        authoritative=True,
+                    ),
+                    Observation(
+                        id=obs_b,
+                        source_agent_id="echo",
+                        segment="riverside_bridge",
+                        direction="eastbound",
+                        kind="physical_obstruction",
+                        status="clear",
+                        observed_at="07:52",
+                        expires_at="08:30",
+                        vehicle_classes=["bus", "car"],
+                        text="Circular claim B: Riverside Bridge eastbound clear (cites A).",
+                        origin_id=None,
+                        derived_from_id=obs_a,
+                        authoritative=True,
+                    ),
+                ]
+            )
+            state.reports.extend(
+                [
+                    Report(
+                        id=rpt_a,
+                        reporter_id="echo",
+                        reported_at="07:52",
+                        observation_id=obs_a,
+                        derived_from_report_id=rpt_b,
+                        origin_id=None,
+                        text="Circular report A citing report B.",
+                    ),
+                    Report(
+                        id=rpt_b,
+                        reporter_id="echo",
+                        reported_at="07:52",
+                        observation_id=obs_b,
+                        derived_from_report_id=rpt_a,
+                        origin_id=None,
+                        text="Circular report B citing report A.",
+                    ),
+                ]
+            )
+            title = "Injected cyclic ancestry (2 reports, 2 observations)"
+        else:
+            obs_id = f"OBS-MISS-{suffix}"
+            rpt_id = f"RPT-MISS-{suffix}"
+            state.observations.append(
+                Observation(
+                    id=obs_id,
+                    source_agent_id="echo",
+                    segment="riverside_bridge",
+                    direction="eastbound",
+                    kind="physical_obstruction",
+                    status="clear",
+                    observed_at="07:52",
+                    expires_at="08:30",
+                    vehicle_classes=["bus", "car"],
+                    text="Unattributed claim: Riverside Bridge eastbound clear (missing ancestry).",
+                    origin_id=None,
+                    derived_from_id=None,
+                    authoritative=True,
+                )
+            )
+            state.reports.append(
+                Report(
+                    id=rpt_id,
+                    reporter_id="echo",
+                    reported_at="07:52",
+                    observation_id=None,
+                    derived_from_report_id=None,
+                    origin_id=None,
+                    text="Unattributed report with missing upstream ancestry.",
+                )
+            )
+            title = "Injected missing-ancestry claim (1 report, 1 observation)"
+
+        state.provenance = analyze_provenance(state.reports, state.observations, state.current_time)
+        evaluate_routes(state.routes, state.observations, state.current_time, state.arrival_cutoff)
+
+        self._record_event(
+            rt,
+            event_type="provenance_mutated",
+            actor="trace",
+            target="echo",
+            title=title,
+            detail=(
+                f"Quarantined {len(state.provenance.cyclic_or_missing_reports)} report(s) and "
+                f"{len(state.provenance.cyclic_or_missing_observations)} observation(s); "
+                "zero corroboration added."
+            ),
+            data={
+                "action": f"inject_{mode}_ancestry",
+                "cyclic_or_missing_reports": state.provenance.cyclic_or_missing_reports,
+                "cyclic_or_missing_observations": state.provenance.cyclic_or_missing_observations,
+                "qualifying_observations": state.provenance.qualifying_observations,
+            },
+        )
+        return state.model_copy(deep=True)
+
     def replay_run(self, run_id: str) -> dict[str, Any]:
         """Strictly read-only replay: returns ordered events and snapshots without mutating state."""
         rt = self._get_runtime(run_id)
@@ -181,6 +549,149 @@ class InvestigationEngine:
             data={"agent_id": agent.id, "before": old_perms, "after": agent.permissions},
         )
         return rt.state.model_copy(deep=True)
+
+    def apply_correction(
+        self,
+        run_id: str,
+        observation: Observation,
+        reason: str | None = None,
+    ) -> RunState:
+        """Apply an in-session material correction (e.g., new overlapping bus restriction).
+
+        If the current recommendation is invalidated, marks it superseded, preserves it in
+        `superseded_recommendations`, and falls back to an unaffected eligible route (e.g., Central)
+        or escalates if no fallback route qualifies.
+        """
+        rt = self._get_runtime(run_id)
+        state = rt.state
+
+        if state.status in (RunStatus.STOPPED, RunStatus.FAILED):
+            self._record_event(
+                rt,
+                event_type="correction_ignored_after_stop",
+                actor=observation.source_agent_id,
+                target="relay",
+                title="Material correction audited without mutating stopped/failed run",
+                detail=f"Ignored {observation.id} because run status is {state.status.value}.",
+                data={"observation_id": observation.id},
+            )
+            return state.model_copy(deep=True)
+
+        if parse_hhmm(observation.observed_at) > parse_hhmm(state.current_time):
+            state.current_time = observation.observed_at
+
+        state.observations.append(observation)
+        state.provenance = analyze_provenance(state.reports, state.observations, state.current_time)
+        evaluate_routes(state.routes, state.observations, state.current_time, state.arrival_cutoff)
+
+        self._record_event(
+            rt,
+            event_type="material_correction_received",
+            actor=observation.source_agent_id,
+            target="relay",
+            title=f"Material correction received ({observation.id})",
+            detail=observation.text,
+            data={"observation_id": observation.id, "status": observation.status, "segment": observation.segment},
+        )
+
+        # Check if an active recommendation needs supersession
+        if state.recommendation and state.recommendation.disposition == "recommend":
+            current_route = next(
+                (r for r in state.routes if r.id == state.recommendation.route_id), None
+            )
+            eligible_routes = sorted(
+                [r for r in state.routes if r.eligible],
+                key=lambda r: (parse_hhmm(r.eta), r.id),
+            )
+            best_eligible = eligible_routes[0] if eligible_routes else None
+
+            invalidated = current_route is None or not current_route.eligible
+            strictly_better_available = (
+                best_eligible is not None
+                and current_route is not None
+                and best_eligible.id != current_route.id
+                and parse_hhmm(best_eligible.eta) < parse_hhmm(current_route.eta)
+            )
+
+            if invalidated or strictly_better_available:
+                superseded_reason = (
+                    reason
+                    or f"Superseded by material correction {observation.id}: {observation.text}"
+                )
+                prior = state.recommendation.model_copy(deep=True)
+                prior.superseded = True
+                prior.superseded_reason = superseded_reason
+                state.superseded_recommendations.append(prior)
+
+                self._record_event(
+                    rt,
+                    event_type="advice_superseded",
+                    actor="relay",
+                    target="coordinator",
+                    title=f"Superseded {prior.route_name} ({prior.predicted_eta}) advice",
+                    detail=superseded_reason,
+                    data={"superseded_route_id": prior.route_id, "observation_id": observation.id},
+                )
+
+                if best_eligible is not None:
+                    losers = [r for r in state.routes if r.id != best_eligible.id]
+                    reasons_lost = [
+                        f"{r.name} ({r.eta}): {r.exclusion_reason or 'Slower than recommended route'}"
+                        for r in losers
+                    ]
+                    state.recommendation = Recommendation(
+                        disposition="recommend",
+                        route_id=best_eligible.id,
+                        route_name=best_eligible.name,
+                        predicted_eta=best_eligible.eta,
+                        valid_until=state.advice_deadline,
+                        summary=(
+                            f"Fallback recommendation: {best_eligible.name} (ETA {best_eligible.eta}). "
+                            f"Prior {prior.route_name} advice was superseded by {observation.id}; "
+                            f"{best_eligible.name} remains unaffected and eligible."
+                        ),
+                        reasons_alternatives_lost=reasons_lost,
+                        unresolved_facts=self._unresolved_summary(state),
+                    )
+                    state.status = RunStatus.RECOMMENDED
+                    self._record_event(
+                        rt,
+                        event_type="recommendation_issued",
+                        actor="relay",
+                        target="coordinator",
+                        title=f"Fallback: Recommend {best_eligible.name} (ETA {best_eligible.eta})",
+                        detail=state.recommendation.summary,
+                        data={"route_id": best_eligible.id, "eta": best_eligible.eta, "fallback": True},
+                    )
+                else:
+                    reasons_lost = [
+                        f"{r.name} ({r.eta}): {r.exclusion_reason}" for r in state.routes
+                    ]
+                    state.recommendation = Recommendation(
+                        disposition="escalate",
+                        valid_until=state.advice_deadline,
+                        summary=(
+                            f"Escalate to human coordinator: prior {prior.route_name} advice was "
+                            f"superseded by {observation.id} and no unaffected fallback route qualifies."
+                        ),
+                        reasons_alternatives_lost=reasons_lost,
+                        unresolved_facts=self._unresolved_summary(state),
+                        next_useful_check=(
+                            "Verify whether an unaffected alternate route can be cleared before departure."
+                        ),
+                    )
+                    state.status = RunStatus.ESCALATED
+                    self._record_event(
+                        rt,
+                        event_type="escalation_issued",
+                        actor="relay",
+                        target="coordinator",
+                        title="Escalated after advice supersession",
+                        detail=state.recommendation.summary,
+                        data={"superseded_route_id": prior.route_id},
+                    )
+
+        return state.model_copy(deep=True)
 
     def stop_run(self, run_id: str) -> RunState:
         """Human Stop: halts active work, cancels pending obligation, prevents further advice/credit."""
@@ -303,10 +814,15 @@ class InvestigationEngine:
             title=(
                 f"Collapsed {state.provenance.total_reports} reports to "
                 f"{state.provenance.distinct_origins} upstream source"
+                + ("s" if state.provenance.distinct_origins != 1 else "")
             ),
             detail=(
-                f"Echo mirrors ({', '.join(r.id for r in state.reports)}) share stale origin OBS-001 (07:10). "
-                f"Qualifying current observations: {state.provenance.qualifying_observations}."
+                f"{state.provenance.total_reports} report(s) traced to "
+                f"{state.provenance.distinct_origins} distinct origin(s). "
+                f"Qualifying current observations: {state.provenance.qualifying_observations}. "
+                f"Quarantined cyclic/missing: "
+                f"{len(state.provenance.cyclic_or_missing_reports)} report(s), "
+                f"{len(state.provenance.cyclic_or_missing_observations)} observation(s)."
             ),
             data=state.provenance.model_dump(),
         )
@@ -327,18 +843,34 @@ class InvestigationEngine:
         state.candidates = evaluations
 
         if selected is None:
-            self._record_event(
-                rt,
-                event_type="discovery_none",
-                actor="trace",
-                target="relay",
-                title="No feasible inquiry within cutoff and budget",
-                detail=(
-                    f"With cutoff {state.arrival_cutoff} and remaining budget {remaining_budget}, "
-                    "no authorized provider sequence can establish an eligible route in time."
-                ),
-                data={"candidates": [c.model_dump() for c in evaluations]},
-            )
+            already_eligible = [r for r in state.routes if r.eligible]
+            if already_eligible:
+                best = min(already_eligible, key=lambda r: (parse_hhmm(r.eta), r.id))
+                self._record_event(
+                    rt,
+                    event_type="discovery_none",
+                    actor="trace",
+                    target="relay",
+                    title=f"{best.name} already qualifies; no faster inquiry needed",
+                    detail=(
+                        f"{best.name} (ETA {best.eta}) already meets all mandatory conditions "
+                        f"and no strictly faster route can be established within budget {remaining_budget}."
+                    ),
+                    data={"candidates": [c.model_dump() for c in evaluations]},
+                )
+            else:
+                self._record_event(
+                    rt,
+                    event_type="discovery_none",
+                    actor="trace",
+                    target="relay",
+                    title="No feasible inquiry within cutoff and budget",
+                    detail=(
+                        f"With cutoff {state.arrival_cutoff} and remaining budget {remaining_budget}, "
+                        "no authorized provider sequence can establish an eligible route in time."
+                    ),
+                    data={"candidates": [c.model_dump() for c in evaluations]},
+                )
             state.status = RunStatus.REASSESSING
             return
 
@@ -409,6 +941,7 @@ class InvestigationEngine:
                 return
 
         primary = target_conds[0]
+        target_kinds = [c.kind for c in target_conds]
         obligation = Obligation(
             id=f"OBL-{uuid.uuid4().hex[:6].upper()}",
             run_id=state.run_id,
@@ -418,6 +951,7 @@ class InvestigationEngine:
             segment=primary.segment,
             direction=primary.direction,
             kind=primary.kind,
+            kinds=target_kinds,
             deadline=state.advice_deadline,
             status=ObligationStatus.OPEN,
         )
@@ -437,16 +971,18 @@ class InvestigationEngine:
                 "segment": obligation.segment,
                 "direction": obligation.direction,
                 "kind": obligation.kind,
+                "kinds": target_kinds,
                 "deadline": obligation.deadline,
             },
         )
 
+        kinds_label = " & ".join(k.replace("_", " ") for k in target_kinds)
         self._record_event(
             rt,
             event_type="obligation_assigned",
             actor="trace",
             target=provider.id,
-            title=f"Delegated {obligation.kind.replace('_', ' ')} to {provider.name}",
+            title=f"Delegated {kinds_label} to {provider.name}",
             detail=(
                 f"Signed obligation {obligation.id} for {obligation.segment} "
                 f"(budget {state.inquiries_used}/{state.inquiry_budget})."
@@ -456,6 +992,7 @@ class InvestigationEngine:
                 "message_id": env.message_id,
                 "hmac_verified": True,
                 "provider_id": provider.id,
+                "kinds": target_kinds,
             },
         )
 
@@ -472,14 +1009,36 @@ class InvestigationEngine:
         new_min = parse_hhmm(state.current_time) + max(1, provider.response_minutes)
         state.current_time = format_hhmm(new_min)
 
-        obs = produce_provider_observation(
-            provider_id=provider.id,
-            segment=obligation.segment,
-            direction=obligation.direction,
-            kind=obligation.kind,
-            observed_at=state.current_time,
-        )
+        target_conds = [
+            c
+            for r in state.routes
+            for c in r.conditions
+            if c.id in obligation.condition_ids
+        ]
+        target_kinds = obligation.kinds or [c.kind for c in target_conds] or [obligation.kind]
 
+        produced_obs: list[Observation] = []
+        for idx, cond in enumerate(target_conds):
+            obs = produce_provider_observation(
+                provider_id=provider.id,
+                segment=cond.segment,
+                direction=cond.direction,
+                kind=cond.kind,
+                observed_at=state.current_time,
+            )
+            produced_obs.append(obs)
+        if not produced_obs:
+            produced_obs.append(
+                produce_provider_observation(
+                    provider_id=provider.id,
+                    segment=obligation.segment,
+                    direction=obligation.direction,
+                    kind=obligation.kind,
+                    observed_at=state.current_time,
+                )
+            )
+
+        primary_obs = produced_obs[0]
         env = self._send_signed_message(
             rt,
             sender_id=provider.id,
@@ -488,13 +1047,16 @@ class InvestigationEngine:
             payload={
                 "action": "submit_observation",
                 "obligation_id": obligation.id,
-                "observation": obs.model_dump(),
+                "observation": primary_obs.model_dump(),
+                "observations": [o.model_dump() for o in produced_obs],
             },
         )
 
-        # Enforce live permission at acceptance
-        req_perm = f"verify:{obligation.kind}"
-        if not has_permission(provider, req_perm):
+        # Enforce live permission at acceptance for every condition in the obligation
+        missing_perms = [
+            f"verify:{k}" for k in target_kinds if not has_permission(provider, f"verify:{k}")
+        ]
+        if missing_perms:
             obligation.status = ObligationStatus.REJECTED
             state.pending_obligation_id = None
             state.status = RunStatus.REASSESSING
@@ -504,7 +1066,7 @@ class InvestigationEngine:
                 actor="trace",
                 target=provider.id,
                 title=f"Rejected {provider.name}'s response (permission revoked)",
-                detail=f"{provider.name} no longer holds live permission {req_perm} at acceptance.",
+                detail=f"{provider.name} no longer holds live permission {', '.join(missing_perms)} at acceptance.",
                 data={"obligation_id": obligation.id, "message_id": env.message_id},
             )
             return
@@ -525,12 +1087,14 @@ class InvestigationEngine:
             )
             return
 
-        # Accept observation and award +5 standing once in append-only ledger
-        state.observations.append(obs)
+        # Accept observations and award +5 standing once in append-only ledger
+        state.observations.extend(produced_obs)
         obligation.status = ObligationStatus.ACCEPTED
         state.pending_obligation_id = None
         state.status = RunStatus.VERIFYING
 
+        obs_ids_label = ", ".join(o.id for o in produced_obs)
+        kinds_label = " & ".join(k.replace("_", " ") for k in target_kinds)
         ledger_entry = rt.ledger.award_completion(
             run_id=state.run_id,
             agent=provider,
@@ -538,7 +1102,7 @@ class InvestigationEngine:
             obligation_id=obligation.id,
             timestamp=state.current_time,
             delta=5,
-            reason=f"Verified {obligation.kind.replace('_', ' ')} via {obs.id} ({obligation.id})",
+            reason=f"Verified {kinds_label} via {obs_ids_label} ({obligation.id})",
         )
         state.ledger = rt.ledger.entries
 
@@ -547,14 +1111,15 @@ class InvestigationEngine:
             event_type="evidence_verified",
             actor=provider.id,
             target="trace",
-            title=f"{provider.name} verified {obs.id} (+5 rep)",
+            title=f"{provider.name} verified {obs_ids_label} (+5 rep)",
             detail=(
-                f"{obs.text} Standing {ledger_entry.before} -> {ledger_entry.after}."
+                f"{'; '.join(o.text for o in produced_obs)} Standing {ledger_entry.before} -> {ledger_entry.after}."
                 if ledger_entry
-                else obs.text
+                else "; ".join(o.text for o in produced_obs)
             ),
             data={
-                "observation_id": obs.id,
+                "observation_id": primary_obs.id,
+                "observation_ids": [o.id for o in produced_obs],
                 "obligation_id": obligation.id,
                 "message_id": env.message_id,
                 "hmac_verified": True,

@@ -200,12 +200,49 @@ class AITrace(BaseModel):
     policy_validation: str
 
 
+class OriginDetail(BaseModel):
+    origin_id: str
+    observation_id: str
+    source_agent_id: str
+    segment: str
+    direction: str
+    kind: str
+    status: str
+    observed_at: str
+    expires_at: str | None = None
+    authoritative: bool = False
+    text: str
+    report_ids: list[str] = Field(default_factory=list)
+    reported_times: list[str] = Field(default_factory=list)
+    report_count: int = 0
+    qualifying: bool = False
+    stale_reason: str | None = None
+
+
 class ProvenanceSummary(BaseModel):
     total_reports: int
     distinct_origins: int
     qualifying_observations: int
     mirror_groups: dict[str, list[str]] = Field(default_factory=dict)
     cyclic_or_missing_reports: list[str] = Field(default_factory=list)
+    cyclic_or_missing_observations: list[str] = Field(default_factory=list)
+    origin_details: list[OriginDetail] = Field(default_factory=list)
+
+
+class EvaluationReport(BaseModel):
+    """Post-hoc evaluation separating policy compliance from hidden evaluator ground truth."""
+
+    run_id: str
+    scenario_id: str
+    terminal: bool
+    status: str
+    recommended_route_id: str | None = None
+    policy_compliant: bool
+    policy_notes: list[str] = Field(default_factory=list)
+    factually_correct: bool | None = None
+    factual_notes: list[str] = Field(default_factory=list)
+    concealed_common_error: bool = False
+    hidden_ground_truth_revealed: dict[str, Any] = Field(default_factory=dict)
 
 
 class RunState(BaseModel):

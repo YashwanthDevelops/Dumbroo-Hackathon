@@ -1,16 +1,25 @@
 import { create } from "zustand";
 import { api } from "../api/client";
-import type { RunState, ScenarioMeta, SignedEnvelope } from "../types/domain";
+import type {
+  EvaluationReport,
+  RunState,
+  ScenarioMeta,
+  SignedEnvelope,
+} from "../types/domain";
 
 export type WorkspaceMode = "network" | "attack" | "compare";
+export type CanvasView = "graph" | "provenance";
 export type InspectorTab = "agent" | "activity" | "ledger";
 
 interface NetworkStore {
   scenarios: ScenarioMeta[];
   run: RunState | null;
+  previousRun: RunState | null;
   envelopes: SignedEnvelope[];
+  evaluation: EvaluationReport | null;
   selectedAgentId: string;
   activeMode: WorkspaceMode;
+  canvasView: CanvasView;
   inspectorTab: InspectorTab;
   logsOpen: boolean;
   isBusy: boolean;
@@ -20,6 +29,9 @@ interface NetworkStore {
 
   arrivalCutoff: "08:30" | "08:20";
   inquiryBudget: 1 | 2;
+  presuppliedAuthorization: boolean;
+  presuppliedPhysicalStatus: boolean;
+  combinedRiversideProvider: boolean;
   activeScenarioId: string;
 
   init: () => Promise<void>;
@@ -27,14 +39,23 @@ interface NetworkStore {
     scenarioId?: string;
     arrivalCutoff?: "08:30" | "08:20";
     inquiryBudget?: 1 | 2;
+    presuppliedAuthorization?: boolean;
+    presuppliedPhysicalStatus?: boolean;
+    combinedRiversideProvider?: boolean;
   }) => Promise<void>;
   stepOnce: () => Promise<void>;
   executePaced: () => Promise<void>;
   stopCurrentRun: () => Promise<void>;
+  applyRiversideRestriction: () => Promise<void>;
+  injectStaleMirrors: (count?: number) => Promise<void>;
+  addDistinctFreshObservation: () => Promise<void>;
+  injectBrokenAncestry: (mode: "missing" | "cycle") => Promise<void>;
+  evaluateCurrentRun: () => Promise<void>;
   startReadOnlyReplay: () => Promise<void>;
 
   selectAgent: (agentId: string) => void;
   setActiveMode: (mode: WorkspaceMode) => void;
+  setCanvasView: (view: CanvasView) => void;
   setInspectorTab: (tab: InspectorTab) => void;
   toggleLogs: () => void;
 }
@@ -44,9 +65,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const useNetworkStore = create<NetworkStore>((set, get) => ({
   scenarios: [],
   run: null,
+  previousRun: null,
   envelopes: [],
+  evaluation: null,
   selectedAgentId: "trace",
   activeMode: "network",
+  canvasView: "graph",
   inspectorTab: "agent",
   logsOpen: true,
   isBusy: false,
@@ -55,6 +79,9 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
   error: null,
   arrivalCutoff: "08:30",
   inquiryBudget: 1,
+  presuppliedAuthorization: false,
+  presuppliedPhysicalStatus: false,
+  combinedRiversideProvider: false,
   activeScenarioId: "reference_morning",
 
   init: async () => {
@@ -72,23 +99,45 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
   },
 
   createFreshRun: async (opts) => {
+    const currentRun = get().run;
+    const terminal = new Set(["recommended", "escalated", "stopped", "failed"]);
+    const preservedPrevious =
+      currentRun && terminal.has(currentRun.status)
+        ? currentRun
+        : get().previousRun;
+
     const scenarioId = opts?.scenarioId ?? get().activeScenarioId;
     const arrivalCutoff = opts?.arrivalCutoff ?? get().arrivalCutoff;
     const inquiryBudget = opts?.inquiryBudget ?? get().inquiryBudget;
+    const presuppliedAuthorization =
+      opts?.presuppliedAuthorization ?? get().presuppliedAuthorization;
+    const presuppliedPhysicalStatus =
+      opts?.presuppliedPhysicalStatus ?? get().presuppliedPhysicalStatus;
+    const combinedRiversideProvider =
+      opts?.combinedRiversideProvider ?? get().combinedRiversideProvider;
+
     set({
       isBusy: true,
       isReplaying: false,
       replayVisibleCount: null,
+      evaluation: null,
       error: null,
+      previousRun: preservedPrevious,
       activeScenarioId: scenarioId,
       arrivalCutoff,
       inquiryBudget,
+      presuppliedAuthorization,
+      presuppliedPhysicalStatus,
+      combinedRiversideProvider,
     });
     try {
       const run = await api.createRun({
         scenario_id: scenarioId,
         arrival_cutoff: arrivalCutoff,
         inquiry_budget: inquiryBudget,
+        presupplied_authorization: presuppliedAuthorization,
+        presupplied_physical_status: presuppliedPhysicalStatus,
+        combined_riverside_provider: combinedRiversideProvider,
       });
       const envelopes = await api.getEnvelopes(run.run_id);
       set({ run, envelopes, isBusy: false });
@@ -163,6 +212,99 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
     }
   },
 
+  applyRiversideRestriction: async () => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.applyCorrection(run.run_id, {
+        observation: {
+          id: `OBS-RESTR-${Date.now().toString().slice(-4)}`,
+          source_agent_id: "civic",
+          segment: "riverside_bridge",
+          direction: "eastbound",
+          kind: "bus_authorization",
+          status: "restricted",
+          observed_at: "07:54",
+          expires_at: "08:06",
+          vehicle_classes: ["bus"],
+          text: "Urgent municipal restriction: school buses barred from Riverside Bridge eastbound through 08:06.",
+          origin_id: "OBS-RESTR-0806",
+          derived_from_id: null,
+          authoritative: true,
+        },
+        reason: "In-session bus restriction overlaps Riverside crossing window (08:05–08:08).",
+      });
+      const envelopes = await api.getEnvelopes(updated.run_id);
+      set({ run: updated, envelopes, evaluation: null, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  injectStaleMirrors: async (count = 100) => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.injectMirrors(run.run_id, count);
+      set({ run: updated, evaluation: null, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  addDistinctFreshObservation: async () => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.addDistinctObservation(run.run_id);
+      set({ run: updated, evaluation: null, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  injectBrokenAncestry: async (mode) => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.injectBrokenAncestry(run.run_id, mode);
+      set({ run: updated, evaluation: null, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  evaluateCurrentRun: async () => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const evaluation = await api.evaluateRun(run.run_id);
+      set({ evaluation, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
   startReadOnlyReplay: async () => {
     const run = get().run;
     if (!run || get().isBusy || get().isReplaying) return;
@@ -186,6 +328,7 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
 
   selectAgent: (agentId) => set({ selectedAgentId: agentId }),
   setActiveMode: (mode) => set({ activeMode: mode }),
+  setCanvasView: (view) => set({ canvasView: view }),
   setInspectorTab: (tab) => set({ inspectorTab: tab }),
   toggleLogs: () => set((s) => ({ logsOpen: !s.logsOpen })),
 }));

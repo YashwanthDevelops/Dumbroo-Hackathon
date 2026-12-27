@@ -5,6 +5,7 @@ from collections import defaultdict
 from backend.domain.models import (
     ConditionStatus,
     Observation,
+    OriginDetail,
     ProvenanceSummary,
     Report,
     RouteCondition,
@@ -21,6 +22,33 @@ def format_hhmm(minutes: int) -> str:
     hours = (minutes // 60) % 24
     mins = minutes % 60
     return f"{hours:02d}:{mins:02d}"
+
+
+def _resolve_observation_origin(
+    obs: Observation,
+    observations_by_id: dict[str, Observation],
+) -> tuple[str | None, bool]:
+    """Trace an observation's derivation chain to its root origin_id.
+
+    Returns (origin_id, is_cyclic_or_missing).
+    Missing ancestry (no origin_id and no valid derived_from_id) or citation cycles
+    return (None, True) so they add zero corroboration.
+    """
+    visited: set[str] = {obs.id}
+    curr = obs
+    while curr.derived_from_id:
+        parent_id = curr.derived_from_id
+        if parent_id in visited:
+            return None, True
+        visited.add(parent_id)
+        parent = observations_by_id.get(parent_id)
+        if parent is None:
+            return None, True
+        curr = parent
+
+    if not curr.origin_id:
+        return None, True
+    return curr.origin_id, False
 
 
 def _resolve_report_origin(
@@ -44,18 +72,19 @@ def _resolve_report_origin(
             return None, None, True
         curr = parent
 
-    obs_id = curr.observation_id
-    origin_id = curr.origin_id
-    if obs_id and obs_id in observations_by_id:
-        obs = observations_by_id[obs_id]
-        origin_id = obs.origin_id or obs.id
-        return origin_id, obs.id, False
+    obs: Observation | None = None
+    if curr.observation_id and curr.observation_id in observations_by_id:
+        obs = observations_by_id[curr.observation_id]
+    elif curr.origin_id and curr.origin_id in observations_by_id:
+        obs = observations_by_id[curr.origin_id]
 
-    if origin_id and origin_id in observations_by_id:
-        obs = observations_by_id[origin_id]
-        return obs.origin_id or obs.id, obs.id, False
+    if obs is None:
+        return None, None, True
 
-    return None, None, True
+    root_origin, obs_invalid = _resolve_observation_origin(obs, observations_by_id)
+    if obs_invalid or root_origin is None:
+        return None, None, True
+    return root_origin, obs.id, False
 
 
 def analyze_provenance(
@@ -69,32 +98,83 @@ def analyze_provenance(
     obs_by_id = {o.id: o for o in observations}
 
     mirror_groups: dict[str, list[str]] = defaultdict(list)
-    cyclic_or_missing: list[str] = []
+    reported_times_by_origin: dict[str, list[str]] = defaultdict(list)
+    cyclic_or_missing_reports: list[str] = []
+    cyclic_or_missing_observations: list[str] = []
     seen_origins: set[str] = set()
+    origin_obs: dict[str, Observation] = {}
 
     for report in reports:
         origin_id, _obs_id, invalid = _resolve_report_origin(report, reports_by_id, obs_by_id)
         if invalid or origin_id is None:
-            cyclic_or_missing.append(report.id)
+            cyclic_or_missing_reports.append(report.id)
             continue
         seen_origins.add(origin_id)
         mirror_groups[origin_id].append(report.id)
+        reported_times_by_origin[origin_id].append(report.reported_at)
 
     now_min = parse_hhmm(current_time)
     qualifying_origins: set[str] = set()
     for obs in observations:
-        origin = obs.origin_id or obs.id
+        origin, invalid = _resolve_observation_origin(obs, obs_by_id)
+        if invalid or origin is None:
+            cyclic_or_missing_observations.append(obs.id)
+            continue
         seen_origins.add(origin)
+        existing = origin_obs.get(origin)
+        if existing is None or parse_hhmm(obs.observed_at) >= parse_hhmm(existing.observed_at):
+            origin_obs[origin] = obs
         age = now_min - parse_hhmm(obs.observed_at)
         if 0 <= age <= max_age_minutes:
             qualifying_origins.add(origin)
+
+    origin_details: list[OriginDetail] = []
+    for origin_id in sorted(seen_origins):
+        obs = origin_obs.get(origin_id)
+        if obs is None:
+            continue
+        age = now_min - parse_hhmm(obs.observed_at)
+        is_qualifying = 0 <= age <= max_age_minutes
+        stale_reason = (
+            None
+            if is_qualifying
+            else (
+                f"Observation from {obs.observed_at} is {age}m old (> {max_age_minutes}m limit)"
+                if age > max_age_minutes
+                else f"Observation timestamp {obs.observed_at} is in the future relative to {current_time}"
+            )
+        )
+        rep_ids = mirror_groups.get(origin_id, [])
+        rep_times = sorted(set(reported_times_by_origin.get(origin_id, [])))
+        origin_details.append(
+            OriginDetail(
+                origin_id=origin_id,
+                observation_id=obs.id,
+                source_agent_id=obs.source_agent_id,
+                segment=obs.segment,
+                direction=obs.direction,
+                kind=obs.kind,
+                status=obs.status,
+                observed_at=obs.observed_at,
+                expires_at=obs.expires_at,
+                authoritative=obs.authoritative,
+                text=obs.text,
+                report_ids=rep_ids,
+                reported_times=rep_times,
+                report_count=len(rep_ids),
+                qualifying=is_qualifying,
+                stale_reason=stale_reason,
+            )
+        )
 
     return ProvenanceSummary(
         total_reports=len(reports),
         distinct_origins=len(seen_origins),
         qualifying_observations=len(qualifying_origins),
         mirror_groups=dict(mirror_groups),
-        cyclic_or_missing_reports=cyclic_or_missing,
+        cyclic_or_missing_reports=cyclic_or_missing_reports,
+        cyclic_or_missing_observations=cyclic_or_missing_observations,
+        origin_details=origin_details,
     )
 
 
@@ -144,14 +224,21 @@ def evaluate_routes(
 ) -> list[RouteOption]:
     """Evaluate mandatory conditions and eligibility for each route option."""
     cutoff_min = parse_hhmm(arrival_cutoff)
+    obs_by_id = {o.id: o for o in observations}
+
+    # Pre-resolve valid observations (missing or cyclic ancestry adds zero corroboration)
+    valid_obs_with_origin: list[tuple[Observation, str]] = []
+    for obs in observations:
+        origin, invalid = _resolve_observation_origin(obs, obs_by_id)
+        if not invalid and origin is not None:
+            valid_obs_with_origin.append((obs, origin))
 
     for route in routes:
         for cond in route.conditions:
-            # Find qualifying observations deduplicated by origin_id
+            # Find qualifying observations deduplicated by resolved root origin_id
             matching: dict[str, Observation] = {}
-            for obs in observations:
+            for obs, origin in valid_obs_with_origin:
                 if _observation_matches_condition(obs, cond, current_time):
-                    origin = obs.origin_id or obs.id
                     existing = matching.get(origin)
                     if existing is None or parse_hhmm(obs.observed_at) >= parse_hhmm(existing.observed_at):
                         matching[origin] = obs
@@ -159,10 +246,10 @@ def evaluate_routes(
             if not matching:
                 cond.status = ConditionStatus.UNRESOLVED
                 cond.supporting_observation_id = None
-                # Check if there is a stale observation for clearer explanation
+                # Check if there is a stale valid-ancestry observation for clearer explanation
                 stale = [
                     o
-                    for o in observations
+                    for o, _orig in valid_obs_with_origin
                     if o.segment == cond.segment and o.kind == cond.kind
                 ]
                 if stale:

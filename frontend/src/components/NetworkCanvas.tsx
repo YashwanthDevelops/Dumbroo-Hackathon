@@ -10,6 +10,7 @@ import {
 import { Play, RotateCw, StepForward } from "lucide-react";
 import { useNetworkStore } from "../store/useNetworkStore";
 import { AgentTileNode, type AgentTileData } from "./AgentTileNode";
+import { ProvenanceView } from "./ProvenanceView";
 
 const NODE_TYPES = {
   agentTile: AgentTileNode,
@@ -30,6 +31,8 @@ export function NetworkCanvas() {
     run,
     selectedAgentId,
     selectAgent,
+    canvasView,
+    setCanvasView,
     executePaced,
     stepOnce,
     startReadOnlyReplay,
@@ -244,26 +247,62 @@ export function NetworkCanvas() {
     ["recommended", "escalated", "stopped", "failed"].includes(run.status);
 
   return (
-    <div className="relative flex-1 bg-[#FAFAFB]">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={NODE_TYPES}
-        onNodeClick={(_evt, node) => selectAgent(node.id)}
-        fitView
-        fitViewOptions={{ padding: 0.22 }}
-        nodesConnectable={false}
-        elementsSelectable
-        proOptions={{ hideAttribution: true }}
+    <div className="relative flex-1 overflow-hidden bg-[#FAFAFB]">
+      {/* Top-right Graph / Provenance view toggle */}
+      <div
+        role="tablist"
+        aria-label="Canvas view"
+        className="absolute top-3 right-3 z-20 inline-flex items-center gap-0.5 rounded-lg border border-[#E4E4E7] bg-white p-0.5 shadow-2xs"
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={18}
-          size={1}
-          color="#D8D8DF"
-        />
-        <Controls showInteractive={false} position="bottom-left" />
-      </ReactFlow>
+        {(
+          [
+            { id: "graph", label: "Graph" },
+            { id: "provenance", label: "Provenance" },
+          ] as const
+        ).map((v) => {
+          const active = canvasView === v.id;
+          return (
+            <button
+              key={v.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setCanvasView(v.id)}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                active
+                  ? "bg-[#F4F4F5] text-[#111827] shadow-2xs"
+                  : "text-[#71717A] hover:text-[#111827]"
+              }`}
+            >
+              {v.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {canvasView === "graph" ? (
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          onNodeClick={(_evt, node) => selectAgent(node.id)}
+          fitView
+          fitViewOptions={{ padding: 0.22 }}
+          nodesConnectable={false}
+          elementsSelectable
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={18}
+            size={1}
+            color="#D8D8DF"
+          />
+          <Controls showInteractive={false} position="bottom-left" />
+        </ReactFlow>
+      ) : (
+        <ProvenanceView />
+      )}
 
       {/* Bottom-center Coral Execute Pill + Step + Read-Only Replay */}
       <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
