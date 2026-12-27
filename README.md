@@ -168,7 +168,7 @@ Or open the **Compare** tab in the Web UI to inspect all 64 outcomes with raw co
 
 ### Isolated Mission Branch API
 
-Create an experiment branch from a mission checkpoint with the same fictional attachments and task plan. The branch starts with zero mission budget used, records its source mission and checkpoint, and can exclude agents from recruitment without editing the source mission:
+Create an experiment branch from a mission checkpoint with the same fictional attachments and task plan. The branch gets its own workspace and fresh agent identities, starts with zero copied reputation and mission budget used, records its source mission and checkpoint, and can exclude agents from recruitment without editing the source mission:
 
 ```http
 POST /api/civitas/mission-control/{mission_id}/branches
@@ -181,7 +181,7 @@ Content-Type: application/json
 }
 ```
 
-The response returns the branch mission, copied inputs and task plan, isolated operation mode, source checkpoint sequence and excluded agent IDs. Branch work is launched through the existing `POST /api/civitas/missions/{branch_id}/launch` operation.
+The response returns the branch mission, copied inputs and task plan, isolated workspace ID, source checkpoint sequence, source-to-branch agent ID mapping, and excluded agent IDs. Branch work is launched through the existing `POST /api/civitas/missions/{branch_id}/launch` operation. Temporary specialist approval happens inside the branch workspace, so it does not add an agent to the source workspace.
 
 ---
 

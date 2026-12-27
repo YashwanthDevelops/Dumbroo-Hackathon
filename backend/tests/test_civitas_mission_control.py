@@ -246,7 +246,7 @@ def test_branching_a_mission_creates_an_isolated_fork(tmp_path):
     available_agents = client.get(
         "/api/civitas/agents?workspace_id=ws_fictional_education"
     ).json()
-    excluded_agent_id = available_agents[0]["agent_id"]
+    excluded_agent_ids = [agent["agent_id"] for agent in available_agents]
     workspace_before = client.get("/api/civitas/workspaces/ws_fictional_education").json()
 
     branch_res = client.post(
@@ -254,7 +254,7 @@ def test_branching_a_mission_creates_an_isolated_fork(tmp_path):
         json={
             "name": "remove-current-specialist",
             "objective": "Compare recruitment after changing the participant network.",
-            "excluded_agent_ids": [excluded_agent_id],
+            "excluded_agent_ids": excluded_agent_ids,
         },
     )
     assert branch_res.status_code == 201, branch_res.text
@@ -274,7 +274,16 @@ def test_branching_a_mission_creates_an_isolated_fork(tmp_path):
         for item in source_before["attachments"]
     ]
     assert branch["experiment"]["operation_mode"] == "isolated"
-    assert branch["experiment"]["excluded_agent_ids"] == [excluded_agent_id]
+    assert branch["experiment"]["excluded_agent_ids"] == excluded_agent_ids
+    branch_excluded_agent_ids = set(branch["experiment"]["excluded_branch_agent_ids"])
+    assert branch_excluded_agent_ids == {
+        branch["experiment"]["agent_id_map"][agent_id] for agent_id in excluded_agent_ids
+    }
+    branch_agents = client.get(
+        f"/api/civitas/agents?workspace_id={branch['experiment']['workspace_id']}"
+    ).json()
+    assert len(branch_agents) == len(available_agents)
+    assert all(agent["historical_performance"]["completed_tasks"] == 0 for agent in branch_agents)
     assert branch["experiment"]["source_checkpoint_seq"] == source_before["mission"]["last_checkpoint_seq"]
     assert {item["task_key"] for item in branch["assignments"]} == {
         item["task_key"] for item in source_before["assignments"]
@@ -286,13 +295,33 @@ def test_branching_a_mission_creates_an_isolated_fork(tmp_path):
         candidate
         for assignment in launched.json()["assignments"]
         for candidate in assignment["candidate_evaluations"]
-        if candidate["agent_id"] == excluded_agent_id
+        if candidate["agent_id"] in branch_excluded_agent_ids
     ]
     assert excluded_candidates
     assert all(
         "excluded from this isolated experiment branch" in candidate["exclusion_reasons"]
         for candidate in excluded_candidates
     )
+
+    proposal = next(
+        item for item in launched.json()["proposals"] if item["status"] == "pending"
+    )
+    approved = client.post(
+        f"/api/civitas/missions/{branch_id}/proposals/{proposal['proposal_id']}/decide",
+        json={"decision": "approve", "note": "Approve the isolated replacement specialist."},
+    )
+    assert approved.status_code == 200, approved.text
+    created_agent_id = next(
+        item["created_agent_id"]
+        for item in approved.json()["proposals"]
+        if item["proposal_id"] == proposal["proposal_id"]
+    )
+    assert created_agent_id in {
+        agent["agent_id"]
+        for agent in client.get(
+            f"/api/civitas/agents?workspace_id={branch['experiment']['workspace_id']}"
+        ).json()
+    }
 
     source_after = client.get(f"/api/civitas/missions/{source_id}").json()
     assert source_after == source_before

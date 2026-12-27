@@ -46,6 +46,7 @@ from backend.civitas.mission_models import (
     ProposalDecisionRequest,
 )
 from backend.civitas.mission_store import CivitasMissionStore
+from backend.civitas.models import CreateAgentRequest, WorkspaceRecord
 from backend.civitas.service import (
     CivitasConflictError,
     CivitasError,
@@ -137,9 +138,47 @@ class MissionControlEngine:
         if len(objective) < 3:
             raise CivitasError("Branch objective must contain at least three non-space characters.")
 
+        workspace_id = f"ws_exp_{secrets.token_hex(6)}"
+        now = _utc_now()
+        self._civitas.store.upsert_workspace(
+            WorkspaceRecord(
+                workspace_id=workspace_id,
+                name=f"Experiment: {name}"[:80],
+                kind="empty",
+                description=f"Isolated snapshot of mission {mission_id}; agent identities and reputation are independent.",
+                is_sample_seeded=False,
+                sample_label=f"Mission branch {name}",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        source_agents = self._civitas.search_agents(workspace_id=source.mission.workspace_id)
+        branch_agent_ids: dict[str, str] = {}
+        for source_agent in source_agents:
+            branch_agent = self._civitas.create_agent(
+                CreateAgentRequest(
+                    workspace_id=workspace_id,
+                    agent_owner=source_agent.agent_owner,
+                    handle=source_agent.handle,
+                    display_name=source_agent.display_name,
+                    kind=source_agent.kind,
+                    instructions=source_agent.instructions,
+                    model_preference=source_agent.model_preference,
+                    working_preferences=source_agent.working_preferences,
+                    availability=source_agent.availability,
+                    declared_skills=source_agent.declared_skills,
+                    approved_tools=source_agent.approved_tools,
+                    approved_knowledge_collections=source_agent.approved_knowledge_collections,
+                    actor_owner=source_agent.agent_owner,
+                )
+            )
+            branch_agent_ids[source_agent.agent_id] = branch_agent.agent_id
+            branch_agent.assessed_skills = source_agent.assessed_skills
+            self._civitas.store.save_agent(branch_agent)
+
         branch = self._mengine.create_mission(
             CreateMissionRequest(
-                workspace_id=source.mission.workspace_id,
+                workspace_id=workspace_id,
                 objective=objective,
                 title=f"{source.mission.title} — {name}"[:120],
                 input_mode=source.mission.input_mode,
@@ -176,7 +215,11 @@ class MissionControlEngine:
         branch_mission = branch.mission.model_copy(
             update={
                 "branch_of_mission_id": source.mission.mission_id,
-                "excluded_agent_ids": list(dict.fromkeys(req.excluded_agent_ids)),
+                "excluded_agent_ids": [
+                    branch_agent_ids[agent_id]
+                    for agent_id in dict.fromkeys(req.excluded_agent_ids)
+                    if agent_id in branch_agent_ids
+                ],
                 "created_by": f"experiment:{name}",
             }
         )
@@ -206,7 +249,10 @@ class MissionControlEngine:
                 "name": name,
                 "branch_of_mission_id": mission_id,
                 "operation_mode": "isolated",
-                "excluded_agent_ids": fresh.mission.excluded_agent_ids,
+                "workspace_id": workspace_id,
+                "agent_id_map": branch_agent_ids,
+                "excluded_agent_ids": list(dict.fromkeys(req.excluded_agent_ids)),
+                "excluded_branch_agent_ids": fresh.mission.excluded_agent_ids,
                 "source_budget_used": source.mission.budget_used,
                 "branch_budget_used": fresh.mission.budget_used,
                 "source_checkpoint_seq": source.mission.last_checkpoint_seq,
