@@ -127,7 +127,16 @@ class MissionControlEngine:
         return detail
 
     def create_branch(self, mission_id: str, req: BranchMissionRequest) -> MissionBranchResponse:
-        source = self._require_detail(mission_id)
+        source_mission = self._mstore.get_mission(mission_id)
+        if source_mission is None:
+            raise CivitasNotFoundError(f"Mission '{mission_id}' not found.")
+        source = MissionDetail(
+            mission=source_mission,
+            attachments=self._mstore.list_attachments(mission_id),
+            assignments=self._mstore.list_assignments(mission_id),
+            proposals=self._mstore.list_proposals(mission_id),
+            specialists=self._mstore.list_specialists(mission_id),
+        )
         constraints = source.mission.constraints.model_copy(deep=True)
         if req.budget_limit is not None:
             constraints.budget_limit = req.budget_limit
@@ -137,6 +146,15 @@ class MissionControlEngine:
             raise CivitasError("Branch name cannot be blank.")
         if len(objective) < 3:
             raise CivitasError("Branch objective must contain at least three non-space characters.")
+
+        source_agents = self._civitas.search_agents(workspace_id=source.mission.workspace_id)
+        branch_agent_ids: dict[str, str] = {}
+        source_agent_ids = {agent.agent_id for agent in source_agents}
+        unknown_exclusions = sorted(set(req.excluded_agent_ids) - source_agent_ids)
+        if unknown_exclusions:
+            raise CivitasNotFoundError(
+                f"Unknown source agent ID(s) for this branch: {', '.join(unknown_exclusions)}."
+            )
 
         workspace_id = f"ws_exp_{secrets.token_hex(6)}"
         now = _utc_now()
@@ -152,8 +170,6 @@ class MissionControlEngine:
                 updated_at=now,
             )
         )
-        source_agents = self._civitas.search_agents(workspace_id=source.mission.workspace_id)
-        branch_agent_ids: dict[str, str] = {}
         for source_agent in source_agents:
             branch_agent = self._civitas.create_agent(
                 CreateAgentRequest(
@@ -224,6 +240,20 @@ class MissionControlEngine:
             }
         )
         branch_mission = self._mstore.save_mission(branch_mission)
+        for specialist in source.specialists:
+            branch_agent_id = branch_agent_ids.get(specialist.agent_id)
+            if branch_agent_id is None:
+                continue
+            self._mstore.save_specialist_meta(
+                specialist.model_copy(
+                    update={
+                        "agent_id": branch_agent_id,
+                        "workspace_id": workspace_id,
+                        "mission_id": branch_mission.mission_id,
+                        "proposal_id": f"branch:{specialist.proposal_id}",
+                    }
+                )
+            )
         meta = self._store.get_metadata(branch_mission.mission_id)
         meta.operation_mode = "isolated"
         meta.updated_at = _utc_now()
