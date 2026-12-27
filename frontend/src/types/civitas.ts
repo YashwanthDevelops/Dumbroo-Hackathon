@@ -608,3 +608,211 @@ export interface MissionDetail {
   inbox_messages: InboxMessage[];
   events: MissionEvent[];
 }
+
+// ------------------------------------------------------------------
+// Agent Studio, Knowledge, Memory & Skills (Issue #13)
+// ------------------------------------------------------------------
+export type VersionStatus = "draft" | "published";
+export type MemoryKind = "correction" | "procedure" | "preference" | "fact";
+
+export interface AgentConfigSnapshot {
+  display_name: string;
+  kind: AgentKind;
+  instructions: string;
+  model_preference: string;
+  working_preferences: WorkingPreferences;
+  availability: AvailabilityStatus;
+  declared_skills: string[];
+  approved_tools: string[];
+  approved_knowledge_collections: string[];
+}
+
+export interface AgentVersionRecord {
+  version_id: string;
+  agent_id: string;
+  workspace_id: string;
+  version_number: number;
+  status: VersionStatus;
+  label: string;
+  change_note: string;
+  actor_owner: string;
+  config: AgentConfigSnapshot;
+  created_at: string;
+}
+
+export interface VersionDiffEntry {
+  field: string;
+  before: unknown;
+  after: unknown;
+  changed: boolean;
+}
+
+export interface VersionComparisonReport {
+  agent_id: string;
+  from_version: number;
+  to_version: number;
+  from_status: VersionStatus;
+  to_status: VersionStatus;
+  changed_fields: string[];
+  diffs: VersionDiffEntry[];
+}
+
+export interface PublishDraftResult {
+  agent: AgentRecord;
+  published_version: AgentVersionRecord;
+}
+
+export interface AssessmentSuiteInfo {
+  suite_id: string;
+  skill: string;
+  title: string;
+  description: string;
+  required_tool: string;
+  expected_summary: string;
+}
+
+export interface AssessmentCheckDetail {
+  check_name: string;
+  expected: unknown;
+  actual: unknown;
+  passed: boolean;
+  note: string;
+}
+
+export interface AssessmentRunRecord {
+  assessment_id: string;
+  workspace_id: string;
+  agent_id: string;
+  suite_id: string;
+  skill: string;
+  required_tool: string;
+  status: "verified" | "failed" | "permission_denied";
+  score: number;
+  checks: AssessmentCheckDetail[];
+  evidence_note: string;
+  is_sample: boolean;
+  assessed_at: string;
+}
+
+export interface AgentExpertiseView {
+  agent_id: string;
+  handle: string;
+  display_name: string;
+  declared_skills: string[];
+  assessed_skills: SkillAssessment[];
+  historical_performance: HistoricalPerformance;
+  recent_assessments: AssessmentRunRecord[];
+}
+
+export interface KnowledgeCollectionRecord {
+  collection_id: string;
+  workspace_id: string;
+  label: string;
+  description: string;
+  owner: string;
+  restricted: boolean;
+  document_count: number;
+  created_at: string;
+}
+
+export interface KnowledgeChunk {
+  citation_id: string;
+  index: number;
+  text: string;
+}
+
+export interface KnowledgeDocumentRecord {
+  doc_id: string;
+  collection_id: string;
+  workspace_id: string;
+  title: string;
+  content: string;
+  restricted: boolean;
+  chunk_count: number;
+  chunks: KnowledgeChunk[];
+  uploaded_at: string;
+}
+
+export interface KnowledgeCitationHit {
+  citation_id: string;
+  collection_id: string;
+  doc_id: string;
+  title: string;
+  excerpt: string;
+  score: number;
+  matched_terms: string[];
+}
+
+export interface ScopedKnowledgeSearchResponse {
+  workspace_id: string;
+  agent_id: string;
+  query: string;
+  approved_collections: string[];
+  searched_collections: string[];
+  denied_collections: string[];
+  hits: KnowledgeCitationHit[];
+}
+
+export interface LeakageCheckChannel {
+  channel: "search" | "messages" | "export";
+  leaked: boolean;
+  canary_found: boolean;
+  restricted_doc_ids_found: string[];
+  detail: string;
+}
+
+export interface LeakageTestReport {
+  agent_id: string;
+  agent_handle: string;
+  restricted_collection_id: string;
+  canary_token: string;
+  passed: boolean;
+  channels: LeakageCheckChannel[];
+  checked_at: string;
+}
+
+export interface AgentMemoryRecord {
+  memory_id: string;
+  workspace_id: string;
+  agent_id: string;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  trigger_keywords: string[];
+  rule_key: string;
+  rule_value: Record<string, unknown>;
+  source_run_id: string | null;
+  active: boolean;
+  created_at: string;
+}
+
+export interface WorkflowStep {
+  step_id: string;
+  tool_name: string;
+  description: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface WorkflowRecord {
+  workflow_id: string;
+  workspace_id: string;
+  agent_id: string;
+  name: string;
+  version: number;
+  status: VersionStatus;
+  description: string;
+  steps: WorkflowStep[];
+  created_at: string;
+}
+
+export interface MemoryDecisionResult {
+  agent_id: string;
+  scenario_key: string;
+  decision: string;
+  baseline_decision: string;
+  decision_changed_by_memory: boolean;
+  used_memory: AgentMemoryRecord[];
+  explanation: string;
+  computed_detail: Record<string, unknown>;
+  evaluated_at: string;
+}

@@ -57,6 +57,34 @@ from backend.civitas.runtime_models import (
     QueueSnapshot,
 )
 from backend.civitas.store import CivitasStore
+from backend.civitas.studio_models import (
+    AgentExpertiseView,
+    AgentKnowledgeExport,
+    AgentMemoryRecord,
+    AgentVersionRecord,
+    AssessmentRunRecord,
+    AssessmentSuiteInfo,
+    CreateKnowledgeCollectionRequest,
+    CreateMemoryRequest,
+    KnowledgeCollectionRecord,
+    KnowledgeDocumentRecord,
+    LeakageTestReport,
+    MemoryDecisionRequest,
+    MemoryDecisionResult,
+    PublishDraftRequest,
+    PublishDraftResult,
+    RunAssessmentRequest,
+    RunLeakageTestRequest,
+    SaveDraftRequest,
+    SaveWorkflowRequest,
+    ScopedKnowledgeSearchRequest,
+    ScopedKnowledgeSearchResponse,
+    UploadKnowledgeDocumentRequest,
+    VersionComparisonReport,
+    WorkflowRecord,
+)
+from backend.civitas.studio_service import CivitasStudioService
+from backend.civitas.studio_store import CivitasStudioStore
 from backend.civitas.tools import list_playground_tools
 from backend.domain.attacks import (
     AttackCaseSnapshot,
@@ -165,6 +193,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     civitas_store = CivitasStore(db_path=resolved_db)
     civitas = CivitasService(store=civitas_store)
     runtime = CivitasRuntimeService(store=civitas_store)
+    studio_store = CivitasStudioStore(db_path=resolved_db)
+    studio = CivitasStudioService(civitas=civitas, studio_store=studio_store)
     mission_store = CivitasMissionStore(db_path=resolved_db)
     missions = CivitasMissionEngine(civitas=civitas, mission_store=mission_store)
 
@@ -333,6 +363,169 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def runtime_cancel_run(run_id: str) -> dict[str, Any]:
         cancelled = runtime.cancel_run(run_id)
         return {"run_id": run_id, "cancel_requested": cancelled}
+
+    # ------------------------------------------------------------------
+    # Civitas Agent Studio, Knowledge, Memory & Skills (Issue #13)
+    # ------------------------------------------------------------------
+    @app.get("/api/civitas/studio/agents/{agent_id}/versions", response_model=list[AgentVersionRecord])
+    def studio_list_versions(agent_id: str) -> list[AgentVersionRecord]:
+        try:
+            return studio.list_versions(agent_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/agents/{agent_id}/drafts", response_model=AgentVersionRecord, status_code=201)
+    def studio_save_draft(agent_id: str, req: SaveDraftRequest) -> AgentVersionRecord:
+        try:
+            return studio.save_draft(agent_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/agents/{agent_id}/versions/compare", response_model=VersionComparisonReport)
+    def studio_compare_versions(
+        agent_id: str,
+        from_version: int = Query(..., ge=1),
+        to_version: int = Query(..., ge=1),
+    ) -> VersionComparisonReport:
+        try:
+            return studio.compare_versions(agent_id, from_version, to_version)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/agents/{agent_id}/publish", response_model=PublishDraftResult)
+    def studio_publish_draft(agent_id: str, req: PublishDraftRequest) -> PublishDraftResult:
+        try:
+            return studio.publish_draft(agent_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/assessments/suites", response_model=list[AssessmentSuiteInfo])
+    def studio_list_assessment_suites() -> list[AssessmentSuiteInfo]:
+        return studio.list_assessment_suites()
+
+    @app.get("/api/civitas/studio/agents/{agent_id}/expertise", response_model=AgentExpertiseView)
+    def studio_get_expertise(agent_id: str) -> AgentExpertiseView:
+        try:
+            return studio.get_expertise_view(agent_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/assessments/run", response_model=AssessmentRunRecord, status_code=201)
+    def studio_run_assessment(req: RunAssessmentRequest) -> AssessmentRunRecord:
+        try:
+            return studio.run_assessment(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/knowledge/collections", response_model=list[KnowledgeCollectionRecord])
+    def studio_list_collections(
+        workspace_id: str | None = Query(default=None),
+    ) -> list[KnowledgeCollectionRecord]:
+        return studio.list_collections(workspace_id=workspace_id)
+
+    @app.post("/api/civitas/studio/knowledge/collections", response_model=KnowledgeCollectionRecord, status_code=201)
+    def studio_create_collection(req: CreateKnowledgeCollectionRequest) -> KnowledgeCollectionRecord:
+        try:
+            return studio.create_collection(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/knowledge/collections/{collection_id}/documents", response_model=list[KnowledgeDocumentRecord])
+    def studio_list_documents(
+        collection_id: str,
+        workspace_id: str = Query(...),
+    ) -> list[KnowledgeDocumentRecord]:
+        return studio.list_documents(collection_id=collection_id, workspace_id=workspace_id)
+
+    @app.post("/api/civitas/studio/knowledge/collections/{collection_id}/documents", response_model=KnowledgeDocumentRecord, status_code=201)
+    def studio_upload_document(
+        collection_id: str, req: UploadKnowledgeDocumentRequest
+    ) -> KnowledgeDocumentRecord:
+        try:
+            return studio.upload_document(collection_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/knowledge/search", response_model=ScopedKnowledgeSearchResponse)
+    def studio_search_knowledge(req: ScopedKnowledgeSearchRequest) -> ScopedKnowledgeSearchResponse:
+        try:
+            return studio.search_scoped_knowledge(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/agents/{agent_id}/knowledge/export", response_model=AgentKnowledgeExport)
+    def studio_export_agent_knowledge(agent_id: str) -> AgentKnowledgeExport:
+        try:
+            return studio.export_agent_knowledge_bundle(agent_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/knowledge/leakage-test", response_model=LeakageTestReport)
+    def studio_run_leakage_test(req: RunLeakageTestRequest) -> LeakageTestReport:
+        try:
+            return studio.run_leakage_test(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/agents/{agent_id}/memory", response_model=list[AgentMemoryRecord])
+    def studio_list_memory(
+        agent_id: str, active_only: bool = Query(default=True)
+    ) -> list[AgentMemoryRecord]:
+        try:
+            return studio.list_memories(agent_id, active_only=active_only)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/memory", response_model=AgentMemoryRecord, status_code=201)
+    def studio_create_memory(req: CreateMemoryRequest) -> AgentMemoryRecord:
+        try:
+            return studio.create_memory(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/civitas/studio/memory/{memory_id}")
+    def studio_deactivate_memory(memory_id: str) -> dict[str, Any]:
+        try:
+            return studio.deactivate_memory(memory_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/memory/evaluate-decision", response_model=MemoryDecisionResult)
+    def studio_evaluate_memory_decision(req: MemoryDecisionRequest) -> MemoryDecisionResult:
+        try:
+            return studio.evaluate_decision_with_memory(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/studio/agents/{agent_id}/workflows", response_model=list[WorkflowRecord])
+    def studio_list_workflows(agent_id: str) -> list[WorkflowRecord]:
+        try:
+            return studio.list_workflows(agent_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/studio/workflows", response_model=WorkflowRecord, status_code=201)
+    def studio_save_workflow(req: SaveWorkflowRequest) -> WorkflowRecord:
+        try:
+            return studio.save_workflow(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Civitas Autonomous Missions, Chat & Specialist Spawning (Issue #12)

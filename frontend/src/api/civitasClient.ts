@@ -1,8 +1,18 @@
 import type {
+  AgentExpertiseView,
+  AgentMemoryRecord,
   AgentRecord,
+  AgentVersionRecord,
+  AssessmentRunRecord,
+  AssessmentSuiteInfo,
   CatalogResponse,
   CreateAgentPayload,
   DiagnosticsReport,
+  KnowledgeCollectionRecord,
+  KnowledgeDocumentRecord,
+  LeakageTestReport,
+  MemoryDecisionResult,
+  MemoryKind,
   MissionConstraints,
   MissionDetail,
   MissionRecord,
@@ -11,11 +21,16 @@ import type {
   PlaygroundRunRecord,
   PlaygroundRunRequest,
   PlaygroundToolDefinition,
+  PublishDraftResult,
   QueueSnapshot,
+  ScopedKnowledgeSearchResponse,
   SignedSubmissionEnvelope,
   SpecialistProposal,
   TemporarySpecialistMeta,
   VerifySubmissionResult,
+  VersionComparisonReport,
+  WorkflowRecord,
+  WorkflowStep,
   WorkspaceExport,
   WorkspaceRecord,
 } from "../types/civitas";
@@ -243,4 +258,161 @@ export const civitasApi = {
         body: JSON.stringify({ note }),
       },
     ),
+
+  // Agent Studio, Knowledge, Memory & Skills (Issue #13)
+  listAgentVersions: (agentId: string) =>
+    civitasFetch<AgentVersionRecord[]>(
+      `/civitas/studio/agents/${agentId}/versions`,
+    ),
+  saveAgentDraft: (
+    agentId: string,
+    body: {
+      actor_owner: string;
+      label?: string;
+      change_note?: string;
+      display_name?: string;
+      instructions?: string;
+      model_preference?: string;
+      approved_tools?: string[];
+      approved_knowledge_collections?: string[];
+      declared_skills?: string[];
+      working_preferences?: {
+        max_concurrent_tasks: number;
+        response_style: "concise" | "detailed" | "structured";
+        require_evidence_links: boolean;
+        preferred_budget_cap: number;
+      };
+    },
+  ) =>
+    civitasFetch<AgentVersionRecord>(
+      `/civitas/studio/agents/${agentId}/drafts`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  compareAgentVersions: (
+    agentId: string,
+    fromVersion: number,
+    toVersion: number,
+  ) =>
+    civitasFetch<VersionComparisonReport>(
+      `/civitas/studio/agents/${agentId}/versions/compare?from_version=${fromVersion}&to_version=${toVersion}`,
+    ),
+  publishAgentDraft: (
+    agentId: string,
+    body: { actor_owner: string; version_number?: number; change_note?: string },
+  ) =>
+    civitasFetch<PublishDraftResult>(
+      `/civitas/studio/agents/${agentId}/publish`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  listAssessmentSuites: () =>
+    civitasFetch<AssessmentSuiteInfo[]>("/civitas/studio/assessments/suites"),
+  getAgentExpertise: (agentId: string) =>
+    civitasFetch<AgentExpertiseView>(
+      `/civitas/studio/agents/${agentId}/expertise`,
+    ),
+  runAssessment: (body: { agent_id: string; suite_id: string }) =>
+    civitasFetch<AssessmentRunRecord>("/civitas/studio/assessments/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listKnowledgeCollections: (workspaceId?: string) =>
+    civitasFetch<KnowledgeCollectionRecord[]>(
+      workspaceId
+        ? `/civitas/studio/knowledge/collections?workspace_id=${encodeURIComponent(workspaceId)}`
+        : "/civitas/studio/knowledge/collections",
+    ),
+  createKnowledgeCollection: (body: {
+    workspace_id: string;
+    collection_id: string;
+    label: string;
+    description?: string;
+    owner: string;
+    restricted: boolean;
+  }) =>
+    civitasFetch<KnowledgeCollectionRecord>(
+      "/civitas/studio/knowledge/collections",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  uploadKnowledgeDocument: (
+    collectionId: string,
+    body: {
+      workspace_id: string;
+      title: string;
+      content: string;
+      doc_id?: string;
+      restricted?: boolean;
+    },
+  ) =>
+    civitasFetch<KnowledgeDocumentRecord>(
+      `/civitas/studio/knowledge/collections/${encodeURIComponent(collectionId)}/documents`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  searchScopedKnowledge: (body: {
+    workspace_id: string;
+    agent_id: string;
+    query: string;
+    collection_ids?: string[];
+    top_k?: number;
+  }) =>
+    civitasFetch<ScopedKnowledgeSearchResponse>(
+      "/civitas/studio/knowledge/search",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  runLeakageTest: (body: {
+    workspace_id: string;
+    agent_id: string;
+    restricted_collection_id: string;
+    canary_token: string;
+    query?: string;
+  }) =>
+    civitasFetch<LeakageTestReport>(
+      "/civitas/studio/knowledge/leakage-test",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  listAgentMemory: (agentId: string) =>
+    civitasFetch<AgentMemoryRecord[]>(
+      `/civitas/studio/agents/${agentId}/memory`,
+    ),
+  createAgentMemory: (body: {
+    workspace_id: string;
+    agent_id: string;
+    kind: MemoryKind;
+    title: string;
+    content: string;
+    trigger_keywords?: string[];
+    rule_key?: string;
+    rule_value?: Record<string, unknown>;
+  }) =>
+    civitasFetch<AgentMemoryRecord>("/civitas/studio/memory", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  evaluateMemoryDecision: (body: {
+    agent_id: string;
+    scenario_key: "route_selection" | "attendance_threshold" | "policy_check";
+    inputs?: Record<string, unknown>;
+    use_memory?: boolean;
+  }) =>
+    civitasFetch<MemoryDecisionResult>(
+      "/civitas/studio/memory/evaluate-decision",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  listAgentWorkflows: (agentId: string) =>
+    civitasFetch<WorkflowRecord[]>(
+      `/civitas/studio/agents/${agentId}/workflows`,
+    ),
+  saveAgentWorkflow: (body: {
+    workspace_id: string;
+    agent_id: string;
+    workflow_id?: string;
+    name: string;
+    description?: string;
+    status?: "draft" | "published";
+    steps: WorkflowStep[];
+    enforce_agent_scope?: boolean;
+  }) =>
+    civitasFetch<WorkflowRecord>("/civitas/studio/workflows", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
