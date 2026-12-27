@@ -6,26 +6,43 @@ import { LogsDrawer } from "./components/LogsDrawer";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { AttackLabWorkspace } from "./components/AttackLabWorkspace";
 import { CompareWorkspace } from "./components/CompareWorkspace";
+import { CivitasHomeView } from "./components/CivitasHomeView";
+import { CivitasDirectoryView } from "./components/CivitasDirectoryView";
+import { CivitasStudioView } from "./components/CivitasStudioView";
+import { CivitasDiagnosticsView } from "./components/CivitasDiagnosticsView";
 import { useNetworkStore } from "./store/useNetworkStore";
+import { useCivitasStore } from "./store/useCivitasStore";
 
 export function App() {
   const { init, activeMode, error } = useNetworkStore();
+  const { initCivitas, error: civitasError } = useCivitasStore();
 
   useEffect(() => {
     void init();
-  }, [init]);
+    void initCivitas();
+  }, [init, initCivitas]);
+
+  const activeError = error || civitasError;
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-white text-[#111827]">
       <TopBar />
 
-      {error && (
+      {activeError && (
         <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-1.5 text-xs text-[#B91C1C]">
-          API error: {error}
+          API error: {activeError}
         </div>
       )}
 
-      {activeMode === "network" ? (
+      {activeMode === "home" ? (
+        <CivitasHomeView />
+      ) : activeMode === "discover" ? (
+        <CivitasDirectoryView />
+      ) : activeMode === "studio" ? (
+        <CivitasStudioView />
+      ) : activeMode === "diagnostics" ? (
+        <CivitasDiagnosticsView />
+      ) : activeMode === "network" ? (
         <div className="flex min-h-0 flex-1">
           <ScenarioSidebar />
           <main className="flex min-w-0 flex-1 flex-col bg-[#FBFBFB]">

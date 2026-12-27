@@ -1,12 +1,36 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.ai.adapter import get_ai_runtime_status
+from backend.civitas.models import (
+    AgentRecord,
+    CatalogResponse,
+    CreateAgentRequest,
+    DiagnosticsReport,
+    SignedSubmissionEnvelope,
+    SignSubmissionRequest,
+    UpdateAgentRequest,
+    UpdateWorkspaceSettingsRequest,
+    VerifySubmissionRequest,
+    VerifySubmissionResult,
+    WorkspaceExport,
+    WorkspaceRecord,
+)
+from backend.civitas.service import (
+    CivitasAuthorizationError,
+    CivitasConflictError,
+    CivitasError,
+    CivitasNotFoundError,
+    CivitasService,
+)
+from backend.civitas.store import CivitasStore
 from backend.domain.attacks import (
     AttackCaseSnapshot,
     AttackExecutionResult,
@@ -88,11 +112,16 @@ class InjectBrokenAncestryRequest(BaseModel):
     mode: Literal["missing", "cycle"] = "missing"
 
 
-def create_app(db_path: str = ":memory:") -> FastAPI:
+def create_app(db_path: str | None = None) -> FastAPI:
+    resolved_db = (
+        db_path
+        if db_path is not None
+        else os.getenv("CIVITAS_DB_PATH") or str(Path(".civitas") / "civitas.db")
+    )
     app = FastAPI(
-        title="Three Witnesses, One Source API",
-        version="0.1.0",
-        description="Autonomous multi-agent verification and provenance-aware discovery API.",
+        title="Civitas & Three Witnesses API",
+        version="0.2.0",
+        description="Civitas persistent agent network and Three Witnesses, One Source reference API.",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -105,11 +134,126 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     engine = InvestigationEngine()
     attack_lab = AttackLabEngine()
     comparison_engine = ComparisonEngine()
-    store = SQLiteRunStore(db_path=db_path)
+    store = SQLiteRunStore(db_path=resolved_db)
+    civitas_store = CivitasStore(db_path=resolved_db)
+    civitas = CivitasService(store=civitas_store)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/diagnostics", response_model=DiagnosticsReport)
+    @app.get("/api/civitas/diagnostics", response_model=DiagnosticsReport)
+    def diagnostics(probe_ollama: bool = Query(default=True)) -> DiagnosticsReport:
+        return civitas.run_diagnostics(probe_ollama=probe_ollama)
+
+    # ------------------------------------------------------------------
+    # Civitas Workspaces, Persistent Agent Registry & Auth (Issue #10)
+    # ------------------------------------------------------------------
+    @app.get("/api/civitas/catalog", response_model=CatalogResponse)
+    def get_civitas_catalog() -> CatalogResponse:
+        return civitas.get_catalog()
+
+    @app.get("/api/civitas/workspaces", response_model=list[WorkspaceRecord])
+    def list_workspaces() -> list[WorkspaceRecord]:
+        return civitas.list_workspaces()
+
+    @app.get("/api/civitas/workspaces/{workspace_id}", response_model=WorkspaceRecord)
+    def get_workspace(workspace_id: str) -> WorkspaceRecord:
+        try:
+            return civitas.get_workspace(workspace_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.patch("/api/civitas/workspaces/{workspace_id}", response_model=WorkspaceRecord)
+    def update_workspace(
+        workspace_id: str, req: UpdateWorkspaceSettingsRequest
+    ) -> WorkspaceRecord:
+        try:
+            return civitas.update_workspace_settings(workspace_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/workspaces/{workspace_id}/reset", response_model=WorkspaceRecord)
+    def reset_workspace(workspace_id: str) -> WorkspaceRecord:
+        try:
+            return civitas.reset_workspace(workspace_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/workspaces/{workspace_id}/export", response_model=WorkspaceExport)
+    def export_workspace(workspace_id: str) -> WorkspaceExport:
+        try:
+            return civitas.export_workspace(workspace_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/agents", response_model=list[AgentRecord])
+    def search_agents(
+        workspace_id: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        agent_owner: str | None = Query(default=None),
+        skill: str | None = Query(default=None),
+        permission: str | None = Query(default=None),
+        availability: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
+    ) -> list[AgentRecord]:
+        try:
+            return civitas.search_agents(
+                workspace_id=workspace_id,
+                q=q,
+                agent_owner=agent_owner,
+                skill=skill,
+                permission=permission,
+                availability=availability,
+                kind=kind,
+            )
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/agents", response_model=AgentRecord, status_code=201)
+    def create_agent(req: CreateAgentRequest) -> AgentRecord:
+        try:
+            return civitas.create_agent(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/agents/{agent_id}", response_model=AgentRecord)
+    def get_agent(agent_id: str) -> AgentRecord:
+        try:
+            return civitas.get_agent(agent_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.patch("/api/civitas/agents/{agent_id}", response_model=AgentRecord)
+    def update_agent(agent_id: str, req: UpdateAgentRequest) -> AgentRecord:
+        try:
+            return civitas.update_agent(agent_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/submissions/sign", response_model=SignedSubmissionEnvelope)
+    def sign_submission(req: SignSubmissionRequest) -> SignedSubmissionEnvelope:
+        try:
+            return civitas.sign_submission(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/submissions/verify", response_model=VerifySubmissionResult)
+    def verify_submission(req: VerifySubmissionRequest) -> VerifySubmissionResult:
+        return civitas.verify_submission(req)
 
     @app.get("/api/ai/status", response_model=AIRuntimeStatus)
     def ai_status() -> AIRuntimeStatus:

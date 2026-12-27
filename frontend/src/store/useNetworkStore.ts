@@ -8,7 +8,14 @@ import type {
   SignedEnvelope,
 } from "../types/domain";
 
-export type WorkspaceMode = "network" | "attack" | "compare";
+export type WorkspaceMode =
+  | "home"
+  | "discover"
+  | "studio"
+  | "network"
+  | "attack"
+  | "compare"
+  | "diagnostics";
 export type CanvasView = "graph" | "provenance";
 export type InspectorTab = "agent" | "activity" | "ledger";
 export type ReplaySpeed = 0.5 | 1 | 2;

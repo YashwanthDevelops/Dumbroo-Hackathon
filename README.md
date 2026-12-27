@@ -37,9 +37,30 @@ Verify the full automated test suite (35 tests covering AE1–AE13, AI transpare
 
 ---
 
-## 2. Running the Application (Web UI + API)
+## 2. Running the Application (One-Command Startup & Diagnostics)
 
-Start the FastAPI backend and Vite frontend in two terminals:
+Run preflight dependency, storage, connectivity, and provider diagnostics:
+
+```bash
+.venv/Scripts/python -m backend.cli doctor     # Windows
+# .venv/bin/python -m backend.cli doctor       # macOS / Linux
+```
+
+Start the FastAPI backend (with persistent SQLite storage at `.civitas/civitas.db`) and Vite frontend in **one command**:
+
+```powershell
+# Windows PowerShell
+.\start.ps1
+# Diagnostics only:
+.\start.ps1 -DiagnosticsOnly
+```
+
+```bash
+# macOS / Linux
+./start.sh
+```
+
+Or start the two processes manually:
 
 ```bash
 # Terminal 1 — FastAPI backend (http://127.0.0.1:8000)
@@ -49,7 +70,7 @@ Start the FastAPI backend and Vite frontend in two terminals:
 cd frontend && npm run dev
 ```
 
-Open **http://127.0.0.1:5173**. The top bar shows **`Recorded AI (Keyless)`**.
+Open **http://127.0.0.1:5173**. Use the top bar to switch between **Home** (Empty / Fictional Education / Resettable Judge workspaces), **Discover** (persistent agent directory & HMAC auth verifier), **Agent Studio** (natural-language & manual registration), **Diagnostics**, and the preserved Three Witnesses **Network**, **Attack Lab**, and **Compare** views. The top bar shows **`Recorded AI (Keyless)`** by default.
 
 ### Optional Env-Only Live AI Mode (Disabled by Default)
 

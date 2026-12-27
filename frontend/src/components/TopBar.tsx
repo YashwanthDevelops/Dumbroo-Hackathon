@@ -2,9 +2,13 @@ import { Share2, Square, RotateCcw } from "lucide-react";
 import { useNetworkStore, type WorkspaceMode } from "../store/useNetworkStore";
 
 const TABS: { id: WorkspaceMode; label: string }[] = [
+  { id: "home", label: "Home" },
+  { id: "discover", label: "Discover" },
+  { id: "studio", label: "Agent Studio" },
   { id: "network", label: "Network" },
   { id: "attack", label: "Attack Lab" },
   { id: "compare", label: "Compare" },
+  { id: "diagnostics", label: "Diagnostics" },
 ];
 
 export function TopBar() {
@@ -34,11 +38,11 @@ export function TopBar() {
           <Share2 className="h-3.5 w-3.5" />
         </div>
         <span className="text-[13px] font-semibold tracking-tight text-[#111827]">
-          Three Witnesses
+          Civitas
         </span>
         <span className="text-[#D4D4D8]">/</span>
         <span className="text-xs font-medium text-[#6B7280]">
-          {run?.scenario_name ?? "Morning school run"}
+          {run?.scenario_name ?? "Three Witnesses"}
         </span>
         {run && (
           <span

@@ -9,6 +9,7 @@ __pycache__/
 .ruff_cache/
 
 # Databases / local state
+.civitas/
 *.db
 *.sqlite
 *.sqlite3

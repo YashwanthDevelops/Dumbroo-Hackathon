@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Sequence
 
+from backend.civitas.service import CivitasService
+from backend.civitas.store import CivitasStore
 from backend.domain.attacks import AttackLabEngine
 from backend.domain.comparison import ComparisonEngine
 from backend.domain.engine import InvestigationEngine
@@ -167,6 +171,36 @@ def _print_comparison(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_doctor(args: argparse.Namespace) -> int:
+    db_path = args.db or os.getenv("CIVITAS_DB_PATH") or str(Path(".civitas") / "civitas.db")
+    store = CivitasStore(db_path=db_path)
+    try:
+        service = CivitasService(store=store)
+        report = service.run_diagnostics(probe_ollama=not args.no_ollama_probe)
+    finally:
+        store.close()
+
+    if args.json:
+        print(json.dumps(report.model_dump(), indent=2))
+        return 0 if report.status != "error" else 1
+
+    print(f"=== Civitas Diagnostics ({report.status.upper()}) ===")
+    print(f"Python          : {report.python_version}")
+    print(f"Storage         : [{report.storage.status.upper()}] {report.storage.summary}")
+    print(f"Connectivity    : [{report.connectivity.status.upper()}] {report.connectivity.summary}")
+    print("Dependencies    :")
+    for dep in report.dependencies:
+        print(f"  - [{dep.status.upper():<8}] {dep.name}: {dep.summary}")
+    print("Providers       :")
+    for prov in report.providers:
+        print(f"  - [{prov.status.upper():<14}] {prov.provider} ({prov.mode}): {prov.summary}")
+    if report.actionable_steps:
+        print("Actionable steps:")
+        for step in report.actionable_steps:
+            print(f"  * {step}")
+    return 0 if report.status != "error" else 1
+
+
 def _print_rehearse(args: argparse.Namespace) -> int:
     """Run normal + all attacks + 48-run comparison cleanly with zero API keys."""
     code_normal = _print_normal_run(
@@ -206,6 +240,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rehearse = sub.add_parser("rehearse", help="Run normal + all attacks + 48-run comparison in one keyless pass.")
     p_rehearse.set_defaults(func=_print_rehearse)
+
+    p_doctor = sub.add_parser("doctor", help="Run Civitas dependency, storage, connectivity, and provider diagnostics.")
+    p_doctor.add_argument("--db", default=None, help="Optional SQLite DB path override")
+    p_doctor.add_argument("--no-ollama-probe", action="store_true", help="Skip local Ollama HTTP probe")
+    p_doctor.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_doctor.set_defaults(func=_print_doctor)
 
     return parser
 
