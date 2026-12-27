@@ -3,6 +3,7 @@ import { useNetworkStore, type WorkspaceMode } from "../store/useNetworkStore";
 
 const TABS: { id: WorkspaceMode; label: string }[] = [
   { id: "home", label: "Home" },
+  { id: "missions", label: "Missions" },
   { id: "discover", label: "Discover" },
   { id: "studio", label: "Agent Studio" },
   { id: "playground", label: "Playground" },

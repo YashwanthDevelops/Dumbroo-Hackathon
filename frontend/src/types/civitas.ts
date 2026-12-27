@@ -382,3 +382,229 @@ export interface PlaygroundRunRequest {
   timeout_seconds?: number;
   inject_fault?: "none" | "malformed_json" | "timeout" | "unavailable";
 }
+
+// ------------------------------------------------------------------
+// Issue #12: Autonomous Missions, Persistent Chat & Specialist Spawning
+// ------------------------------------------------------------------
+export type MissionStatus =
+  | "draft"
+  | "needs_clarification"
+  | "running"
+  | "awaiting_approval"
+  | "paused"
+  | "completed"
+  | "stopped"
+  | "failed";
+
+export interface MissionAttachment {
+  attachment_id: string;
+  mission_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  content: string;
+  is_fictional: boolean;
+  created_at: string;
+}
+
+export interface MissionConstraints {
+  time_scope: string | null;
+  deadline: string | null;
+  max_participants: number;
+  budget_limit: number;
+  evidence_requirements: string[];
+  require_independent_review: boolean;
+  max_cycles: number;
+  max_retries: number;
+}
+
+export interface CandidateEvaluation {
+  agent_id: string;
+  handle: string;
+  display_name: string;
+  agent_owner: string;
+  selected: boolean;
+  reasons: string[];
+  exclusion_reasons: string[];
+  score: number;
+  is_temporary: boolean;
+  expires_at: string | null;
+}
+
+export interface AssignmentRecord {
+  assignment_id: string;
+  mission_id: string;
+  plan_version: number;
+  task_key: string;
+  title: string;
+  description: string;
+  kind: "coordinate" | "analyze" | "research" | "route" | "verify" | "synthesize";
+  required_tools: string[];
+  required_skills: string[];
+  required_collections: string[];
+  depends_on: string[];
+  scope_tag: string;
+  deadline: string | null;
+  estimated_cost: number;
+  status:
+    | "pending"
+    | "assigned"
+    | "running"
+    | "completed"
+    | "reviewed"
+    | "refused"
+    | "invalidated"
+    | "blocked"
+    | "failed";
+  assigned_agent_id: string | null;
+  assigned_handle: string | null;
+  assigned_owner: string | null;
+  candidate_evaluations: CandidateEvaluation[];
+  refused_agent_ids: string[];
+  refusal_reason: string | null;
+  output_summary: string | null;
+  submission_message_id: string | null;
+  submission_verified: boolean;
+  review_verdict: "approved" | "changes_requested" | "rejected" | null;
+  review_notes: string | null;
+  invalidated_by_version: number | null;
+  invalidation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MissionMessage {
+  message_id: string;
+  mission_id: string;
+  seq: number;
+  role: "user" | "coordinator" | "system" | "agent";
+  sender_label: string;
+  agent_id: string | null;
+  kind:
+    | "chat"
+    | "plan_preview"
+    | "clarification"
+    | "follow_up"
+    | "explanation"
+    | "proposal"
+    | "result"
+    | "system";
+  content: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SpecialistProposal {
+  proposal_id: string;
+  mission_id: string;
+  assignment_id: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "blocked";
+  gap_description: string;
+  role: string;
+  display_name: string;
+  handle: string;
+  agent_owner: string;
+  model_preference: string;
+  requested_tools: string[];
+  authorized_tools: string[];
+  unavailable_tools: string[];
+  data_access_collections: string[];
+  data_access_attachments: string[];
+  estimated_cost: number;
+  ttl_minutes: number;
+  max_tasks: number;
+  limitation_note: string | null;
+  created_agent_id: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TemporarySpecialistMeta {
+  agent_id: string;
+  workspace_id: string;
+  mission_id: string;
+  proposal_id: string;
+  is_temporary: boolean;
+  promoted: boolean;
+  expires_at: string;
+  max_tasks: number;
+  tasks_completed: number;
+  created_at: string;
+  promoted_at: string | null;
+  expired: boolean;
+}
+
+export interface InboxMessage {
+  inbox_id: string;
+  mission_id: string;
+  seq: number;
+  to_agent_id: string;
+  to_handle: string;
+  from_agent_id: string | null;
+  from_handle: string;
+  message_type: string;
+  assignment_id: string | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface MissionEvent {
+  event_id: string;
+  mission_id: string;
+  seq: number;
+  event_type: string;
+  actor: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  checkpoint_safe: boolean;
+  created_at: string;
+}
+
+export interface PlanVersionSnapshot {
+  version: number;
+  summary: string;
+  time_scope: string | null;
+  constraints: MissionConstraints;
+  assignments: Record<string, unknown>[];
+  reason: string;
+  created_at: string;
+}
+
+export interface MissionRecord {
+  mission_id: string;
+  workspace_id: string;
+  title: string;
+  objective: string;
+  input_mode: "chat" | "structured";
+  status: MissionStatus;
+  plan_version: number;
+  constraints: MissionConstraints;
+  budget_used: number;
+  ambiguity_flags: string[];
+  clarification_prompt: string | null;
+  plan_summary: string;
+  plan_versions: PlanVersionSnapshot[];
+  final_synthesis: string | null;
+  last_checkpoint_seq: number;
+  recovery_needed: boolean;
+  cycles_used: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MissionDetail {
+  mission: MissionRecord;
+  messages: MissionMessage[];
+  attachments: MissionAttachment[];
+  assignments: AssignmentRecord[];
+  proposals: SpecialistProposal[];
+  specialists: TemporarySpecialistMeta[];
+  inbox_messages: InboxMessage[];
+  events: MissionEvent[];
+}

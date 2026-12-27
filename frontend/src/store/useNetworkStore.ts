@@ -10,6 +10,7 @@ import type {
 
 export type WorkspaceMode =
   | "home"
+  | "missions"
   | "discover"
   | "studio"
   | "playground"

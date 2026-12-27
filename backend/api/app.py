@@ -9,6 +9,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.ai.adapter import get_ai_runtime_status
+from backend.civitas.mission_engine import CivitasMissionEngine
+from backend.civitas.mission_models import (
+    CreateMissionRequest,
+    FollowUpRequest,
+    MissionDetail,
+    MissionRecord,
+    PromoteSpecialistRequest,
+    ProposalConfigureRequest,
+    ProposalDecisionRequest,
+    RefuseAssignmentRequest,
+    SpecialistProposal,
+    TemporarySpecialistMeta,
+    UpdatePlanPreviewRequest,
+)
+from backend.civitas.mission_store import CivitasMissionStore
 from backend.civitas.models import (
     AgentRecord,
     CatalogResponse,
@@ -150,6 +165,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     civitas_store = CivitasStore(db_path=resolved_db)
     civitas = CivitasService(store=civitas_store)
     runtime = CivitasRuntimeService(store=civitas_store)
+    mission_store = CivitasMissionStore(db_path=resolved_db)
+    missions = CivitasMissionEngine(civitas=civitas, mission_store=mission_store)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -316,6 +333,142 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def runtime_cancel_run(run_id: str) -> dict[str, Any]:
         cancelled = runtime.cancel_run(run_id)
         return {"run_id": run_id, "cancel_requested": cancelled}
+
+    # ------------------------------------------------------------------
+    # Civitas Autonomous Missions, Chat & Specialist Spawning (Issue #12)
+    # ------------------------------------------------------------------
+    @app.get("/api/civitas/missions", response_model=list[MissionRecord])
+    def list_missions(workspace_id: str | None = Query(default=None)) -> list[MissionRecord]:
+        return missions.list_missions(workspace_id=workspace_id)
+
+    @app.post("/api/civitas/missions", response_model=MissionDetail, status_code=201)
+    def create_mission(req: CreateMissionRequest) -> MissionDetail:
+        try:
+            return missions.create_mission(req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/missions/{mission_id}", response_model=MissionDetail)
+    def get_mission(
+        mission_id: str, after_seq: int = Query(default=0, ge=0)
+    ) -> MissionDetail:
+        try:
+            return missions.get_mission_detail(mission_id, after_seq=after_seq)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.patch("/api/civitas/missions/{mission_id}/plan", response_model=MissionDetail)
+    def update_mission_plan(
+        mission_id: str, req: UpdatePlanPreviewRequest
+    ) -> MissionDetail:
+        try:
+            return missions.update_plan_preview(mission_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/launch", response_model=MissionDetail)
+    def launch_mission(mission_id: str) -> MissionDetail:
+        try:
+            return missions.launch_mission(mission_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/follow-up", response_model=MissionDetail)
+    def follow_up_mission(mission_id: str, req: FollowUpRequest) -> MissionDetail:
+        try:
+            return missions.post_follow_up(mission_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/stop", response_model=MissionDetail)
+    def stop_mission(mission_id: str) -> MissionDetail:
+        try:
+            return missions.stop_mission(mission_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/recover", response_model=MissionDetail)
+    def recover_mission(mission_id: str) -> MissionDetail:
+        try:
+            return missions.recover_mission(mission_id)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post(
+        "/api/civitas/missions/{mission_id}/assignments/{assignment_id}/refuse",
+        response_model=MissionDetail,
+    )
+    def refuse_mission_assignment(
+        mission_id: str, assignment_id: str, req: RefuseAssignmentRequest
+    ) -> MissionDetail:
+        try:
+            return missions.refuse_assignment(mission_id, assignment_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.patch(
+        "/api/civitas/missions/{mission_id}/proposals/{proposal_id}",
+        response_model=SpecialistProposal,
+    )
+    def configure_mission_proposal(
+        mission_id: str, proposal_id: str, req: ProposalConfigureRequest
+    ) -> SpecialistProposal:
+        try:
+            return missions.configure_proposal(mission_id, proposal_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post(
+        "/api/civitas/missions/{mission_id}/proposals/{proposal_id}/decide",
+        response_model=MissionDetail,
+    )
+    def decide_mission_proposal(
+        mission_id: str, proposal_id: str, req: ProposalDecisionRequest
+    ) -> MissionDetail:
+        try:
+            return missions.decide_proposal(mission_id, proposal_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post(
+        "/api/civitas/missions/{mission_id}/specialists/{agent_id}/promote",
+        response_model=TemporarySpecialistMeta,
+    )
+    def promote_mission_specialist(
+        mission_id: str, agent_id: str, req: PromoteSpecialistRequest
+    ) -> TemporarySpecialistMeta:
+        try:
+            return missions.promote_specialist(mission_id, agent_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/ai/status", response_model=AIRuntimeStatus)
     def ai_status() -> AIRuntimeStatus:

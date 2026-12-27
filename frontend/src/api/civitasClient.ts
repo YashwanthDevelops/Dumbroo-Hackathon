@@ -3,6 +3,9 @@ import type {
   CatalogResponse,
   CreateAgentPayload,
   DiagnosticsReport,
+  MissionConstraints,
+  MissionDetail,
+  MissionRecord,
   ModelBenchmarkReport,
   ModelDiscoveryReport,
   PlaygroundRunRecord,
@@ -10,6 +13,8 @@ import type {
   PlaygroundToolDefinition,
   QueueSnapshot,
   SignedSubmissionEnvelope,
+  SpecialistProposal,
+  TemporarySpecialistMeta,
   VerifySubmissionResult,
   WorkspaceExport,
   WorkspaceRecord,
@@ -128,5 +133,114 @@ export const civitasApi = {
     civitasFetch<{ run_id: string; cancel_requested: boolean }>(
       `/civitas/runtime/runs/${runId}/cancel`,
       { method: "POST" },
+    ),
+
+  // Missions (Issue #12)
+  listMissions: (workspaceId?: string) =>
+    civitasFetch<MissionRecord[]>(
+      workspaceId
+        ? `/civitas/missions?workspace_id=${encodeURIComponent(workspaceId)}`
+        : "/civitas/missions",
+    ),
+  getMission: (missionId: string, afterSeq = 0) =>
+    civitasFetch<MissionDetail>(
+      `/civitas/missions/${missionId}?after_seq=${afterSeq}`,
+    ),
+  createMission: (body: {
+    workspace_id: string;
+    objective: string;
+    title?: string;
+    input_mode?: "chat" | "structured";
+    constraints?: Partial<MissionConstraints>;
+    attachments?: { filename: string; content_type?: string; content: string }[];
+    auto_launch?: boolean;
+  }) =>
+    civitasFetch<MissionDetail>("/civitas/missions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateMissionPlan: (
+    missionId: string,
+    body: { objective?: string; constraints?: Partial<MissionConstraints> },
+  ) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/plan`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  launchMission: (missionId: string) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/launch`, {
+      method: "POST",
+    }),
+  followUpMission: (
+    missionId: string,
+    body: { message: string; execute_immediately?: boolean },
+  ) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/follow-up`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  stopMission: (missionId: string) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/stop`, {
+      method: "POST",
+    }),
+  recoverMission: (missionId: string) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/recover`, {
+      method: "POST",
+    }),
+  refuseAssignment: (
+    missionId: string,
+    assignmentId: string,
+    body: { agent_id: string; reason: string; auto_reassign?: boolean },
+  ) =>
+    civitasFetch<MissionDetail>(
+      `/civitas/missions/${missionId}/assignments/${assignmentId}/refuse`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  configureProposal: (
+    missionId: string,
+    proposalId: string,
+    body: Partial<{
+      display_name: string;
+      handle: string;
+      agent_owner: string;
+      authorized_tools: string[];
+      estimated_cost: number;
+      ttl_minutes: number;
+      max_tasks: number;
+    }>,
+  ) =>
+    civitasFetch<SpecialistProposal>(
+      `/civitas/missions/${missionId}/proposals/${proposalId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+  decideProposal: (
+    missionId: string,
+    proposalId: string,
+    body: {
+      decision: "approve" | "reject";
+      note?: string;
+      idempotency_key?: string;
+    },
+  ) =>
+    civitasFetch<MissionDetail>(
+      `/civitas/missions/${missionId}/proposals/${proposalId}/decide`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  promoteSpecialist: (missionId: string, agentId: string, note?: string) =>
+    civitasFetch<TemporarySpecialistMeta>(
+      `/civitas/missions/${missionId}/specialists/${agentId}/promote`,
+      {
+        method: "POST",
+        body: JSON.stringify({ note }),
+      },
     ),
 };

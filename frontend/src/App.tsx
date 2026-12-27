@@ -11,6 +11,7 @@ import { CivitasDirectoryView } from "./components/CivitasDirectoryView";
 import { CivitasStudioView } from "./components/CivitasStudioView";
 import { CivitasPlaygroundView } from "./components/CivitasPlaygroundView";
 import { CivitasDiagnosticsView } from "./components/CivitasDiagnosticsView";
+import { CivitasMissionsView } from "./components/CivitasMissionsView";
 import { useNetworkStore } from "./store/useNetworkStore";
 import { useCivitasStore } from "./store/useCivitasStore";
 
@@ -37,6 +38,8 @@ export function App() {
 
       {activeMode === "home" ? (
         <CivitasHomeView />
+      ) : activeMode === "missions" ? (
+        <CivitasMissionsView />
       ) : activeMode === "discover" ? (
         <CivitasDirectoryView />
       ) : activeMode === "studio" ? (

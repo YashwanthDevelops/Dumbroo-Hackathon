@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+MissionStatus = Literal[
+    "draft",
+    "needs_clarification",
+    "running",
+    "awaiting_approval",
+    "paused",
+    "completed",
+    "stopped",
+    "failed",
+]
+
+MissionInputMode = Literal["chat", "structured"]
+
+AssignmentStatus = Literal[
+    "pending",
+    "assigned",
+    "running",
+    "completed",
+    "reviewed",
+    "refused",
+    "invalidated",
+    "blocked",
+    "failed",
+]
+
+AssignmentKind = Literal["coordinate", "analyze", "research", "route", "verify", "synthesize"]
+
+ProposalStatus = Literal["pending", "approved", "rejected", "expired", "blocked"]
+
+InboxMessageType = Literal[
+    "assignment_dispatched",
+    "assignment_accepted",
+    "assignment_refused",
+    "work_submitted",
+    "review_requested",
+    "review_verdict",
+    "plan_revised",
+    "specialist_proposed",
+    "specialist_approved",
+    "specialist_rejected",
+    "specialist_expired",
+    "escalation",
+    "checkpoint",
+]
+
+MissionRole = Literal["user", "coordinator", "system", "agent"]
+
+
+class MissionAttachment(BaseModel):
+    attachment_id: str
+    mission_id: str
+    filename: str
+    content_type: str = "text/plain"
+    size_bytes: int
+    sha256: str
+    content: str
+    is_fictional: bool = True
+    created_at: str
+
+
+class MissionAttachmentInput(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=120)
+    content_type: str = "text/plain"
+    content: str = Field(..., max_length=200_000)
+
+
+class MissionConstraints(BaseModel):
+    time_scope: str | None = None
+    deadline: str | None = None
+    max_participants: int = Field(default=6, ge=1, le=20)
+    budget_limit: int = Field(default=40, ge=0, le=500)
+    evidence_requirements: list[str] = Field(
+        default_factory=lambda: ["cite_inputs", "independent_review"]
+    )
+    require_independent_review: bool = True
+    max_cycles: int = Field(default=3, ge=1, le=10)
+    max_retries: int = Field(default=2, ge=0, le=5)
+
+
+class CandidateEvaluation(BaseModel):
+    agent_id: str
+    handle: str
+    display_name: str
+    agent_owner: str
+    selected: bool
+    reasons: list[str] = Field(default_factory=list)
+    exclusion_reasons: list[str] = Field(default_factory=list)
+    score: float = 0.0
+    is_temporary: bool = False
+    expires_at: str | None = None
+
+
+class AssignmentRecord(BaseModel):
+    assignment_id: str
+    mission_id: str
+    plan_version: int = 1
+    task_key: str
+    title: str
+    description: str
+    kind: AssignmentKind
+    required_tools: list[str] = Field(default_factory=list)
+    required_skills: list[str] = Field(default_factory=list)
+    required_collections: list[str] = Field(default_factory=list)
+    depends_on: list[str] = Field(default_factory=list)
+    scope_tag: str = "all"
+    deadline: str | None = None
+    estimated_cost: int = 5
+    status: AssignmentStatus = "pending"
+    assigned_agent_id: str | None = None
+    assigned_handle: str | None = None
+    assigned_owner: str | None = None
+    review_of_assignment_id: str | None = None
+    candidate_evaluations: list[CandidateEvaluation] = Field(default_factory=list)
+    refused_agent_ids: list[str] = Field(default_factory=list)
+    refusal_reason: str | None = None
+    output_summary: str | None = None
+    output_data: dict[str, Any] | None = None
+    submission_message_id: str | None = None
+    submission_verified: bool = False
+    review_verdict: Literal["approved", "changes_requested", "rejected"] | None = None
+    review_notes: str | None = None
+    retries_used: int = 0
+    invalidated_by_version: int | None = None
+    invalidation_reason: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class PlanVersionSnapshot(BaseModel):
+    version: int
+    summary: str
+    time_scope: str | None = None
+    constraints: MissionConstraints
+    assignments: list[dict[str, Any]] = Field(default_factory=list)
+    reason: str = "Initial plan"
+    created_at: str
+
+
+class MissionMessage(BaseModel):
+    message_id: str
+    mission_id: str
+    seq: int
+    role: MissionRole
+    sender_label: str
+    agent_id: str | None = None
+    kind: Literal[
+        "chat",
+        "plan_preview",
+        "clarification",
+        "follow_up",
+        "explanation",
+        "proposal",
+        "result",
+        "system",
+    ] = "chat"
+    content: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class SpecialistProposal(BaseModel):
+    proposal_id: str
+    mission_id: str
+    assignment_id: str
+    status: ProposalStatus = "pending"
+    gap_description: str
+    role: str
+    display_name: str
+    handle: str
+    agent_owner: str = "mission-temp-owner"
+    model_preference: str = "keyless-deterministic"
+    requested_tools: list[str] = Field(default_factory=list)
+    authorized_tools: list[str] = Field(default_factory=list)
+    unavailable_tools: list[str] = Field(default_factory=list)
+    data_access_collections: list[str] = Field(default_factory=list)
+    data_access_attachments: list[str] = Field(default_factory=list)
+    estimated_cost: int = 6
+    ttl_minutes: int = 60
+    max_tasks: int = 3
+    limitation_note: str | None = None
+    created_agent_id: str | None = None
+    decided_by: str | None = None
+    decided_at: str | None = None
+    decision_note: str | None = None
+    idempotency_key: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class TemporarySpecialistMeta(BaseModel):
+    agent_id: str
+    workspace_id: str
+    mission_id: str
+    proposal_id: str
+    is_temporary: bool = True
+    promoted: bool = False
+    expires_at: str
+    max_tasks: int = 3
+    tasks_completed: int = 0
+    created_at: str
+    promoted_at: str | None = None
+    expired: bool = False
+
+
+class InboxMessage(BaseModel):
+    inbox_id: str
+    mission_id: str
+    seq: int
+    to_agent_id: str
+    to_handle: str
+    from_agent_id: str | None = None
+    from_handle: str
+    message_type: InboxMessageType
+    assignment_id: str | None = None
+    summary: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class MissionEvent(BaseModel):
+    event_id: str
+    mission_id: str
+    seq: int
+    event_type: str
+    actor: str
+    summary: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    checkpoint_safe: bool = True
+    created_at: str
+
+
+class MissionRecord(BaseModel):
+    mission_id: str
+    workspace_id: str
+    title: str
+    objective: str
+    input_mode: MissionInputMode = "chat"
+    status: MissionStatus = "draft"
+    plan_version: int = 1
+    constraints: MissionConstraints = Field(default_factory=MissionConstraints)
+    budget_used: int = 0
+    ambiguity_flags: list[str] = Field(default_factory=list)
+    clarification_prompt: str | None = None
+    plan_summary: str = ""
+    plan_versions: list[PlanVersionSnapshot] = Field(default_factory=list)
+    final_synthesis: str | None = None
+    last_checkpoint_seq: int = 0
+    recovery_needed: bool = False
+    cycles_used: int = 0
+    created_by: str = "coordinator-human"
+    created_at: str
+    updated_at: str
+
+
+class MissionDetail(BaseModel):
+    mission: MissionRecord
+    messages: list[MissionMessage] = Field(default_factory=list)
+    attachments: list[MissionAttachment] = Field(default_factory=list)
+    assignments: list[AssignmentRecord] = Field(default_factory=list)
+    proposals: list[SpecialistProposal] = Field(default_factory=list)
+    specialists: list[TemporarySpecialistMeta] = Field(default_factory=list)
+    inbox_messages: list[InboxMessage] = Field(default_factory=list)
+    events: list[MissionEvent] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------
+# API Requests
+# ------------------------------------------------------------------
+class CreateMissionRequest(BaseModel):
+    workspace_id: str = "ws_fictional_education"
+    objective: str = Field(..., min_length=3, max_length=3000)
+    title: str | None = None
+    input_mode: MissionInputMode = "chat"
+    constraints: MissionConstraints | None = None
+    attachments: list[MissionAttachmentInput] = Field(default_factory=list)
+    structured_tasks: list[dict[str, Any]] | None = None
+    auto_launch: bool = False
+    created_by: str = "coordinator-human"
+
+
+class UpdatePlanPreviewRequest(BaseModel):
+    objective: str | None = None
+    constraints: MissionConstraints | None = None
+    task_overrides: list[dict[str, Any]] | None = None
+
+
+class FollowUpRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    attachments: list[MissionAttachmentInput] = Field(default_factory=list)
+    sender_label: str = "Coordinator"
+    execute_immediately: bool = True
+
+
+class ProposalConfigureRequest(BaseModel):
+    display_name: str | None = None
+    handle: str | None = None
+    agent_owner: str | None = None
+    model_preference: str | None = None
+    authorized_tools: list[str] | None = None
+    data_access_collections: list[str] | None = None
+    data_access_attachments: list[str] | None = None
+    estimated_cost: int | None = Field(default=None, ge=0, le=500)
+    ttl_minutes: int | None = Field(default=None, ge=1, le=10080)
+    max_tasks: int | None = Field(default=None, ge=1, le=50)
+
+
+class ProposalDecisionRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    actor: str = "coordinator-human"
+    note: str | None = None
+    idempotency_key: str | None = None
+    edits: ProposalConfigureRequest | None = None
+
+
+class RefuseAssignmentRequest(BaseModel):
+    agent_id: str
+    reason: str = "Capacity or scope conflict"
+    auto_reassign: bool = True
+
+
+class PromoteSpecialistRequest(BaseModel):
+    actor: str = "coordinator-human"
+    note: str | None = None
