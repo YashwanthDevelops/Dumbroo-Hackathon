@@ -274,3 +274,6 @@ class RunState(BaseModel):
     pending_obligation_id: str | None = None
     error_message: str | None = None
     stop_requested: bool = False
+    paused: bool = False
+    requires_human_authorization: bool = False
+    continued_from_run_id: str | None = None

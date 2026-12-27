@@ -16,6 +16,7 @@ def seed_agents(
     *,
     rename_map: dict[str, str] | None = None,
     permission_overrides: dict[str, list[str]] | None = None,
+    standing_overrides: dict[str, int] | None = None,
     shuffle_seed: int | None = None,
     combined_riverside_provider: bool = False,
 ) -> list[AgentProfile]:
@@ -212,6 +213,11 @@ def seed_agents(
         for agent in agents:
             if agent.id in permission_overrides:
                 agent.permissions = list(permission_overrides[agent.id])
+
+    if standing_overrides:
+        for agent in agents:
+            if agent.id in standing_overrides:
+                agent.standing = max(0, min(100, int(standing_overrides[agent.id])))
 
     if shuffle_seed is not None:
         rng = random.Random(shuffle_seed)

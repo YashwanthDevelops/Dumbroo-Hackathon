@@ -7,8 +7,8 @@ import {
   type Edge,
   type Node,
 } from "@xyflow/react";
-import { Play, RotateCw, StepForward } from "lucide-react";
-import { useNetworkStore } from "../store/useNetworkStore";
+import { Pause, Play, RotateCw, ShieldCheck, StepForward } from "lucide-react";
+import { useNetworkStore, type ReplaySpeed } from "../store/useNetworkStore";
 import { AgentTileNode, type AgentTileData } from "./AgentTileNode";
 import { ProvenanceView } from "./ProvenanceView";
 
@@ -34,8 +34,13 @@ export function NetworkCanvas() {
     canvasView,
     setCanvasView,
     executePaced,
+    authorizeNewRunAfterStop,
+    pauseCurrentRun,
+    resumeCurrentRun,
     stepOnce,
     startReadOnlyReplay,
+    replaySpeed,
+    setReplaySpeed,
     isBusy,
     isReplaying,
     replayVisibleCount,
@@ -304,27 +309,80 @@ export function NetworkCanvas() {
         <ProvenanceView />
       )}
 
-      {/* Bottom-center Coral Execute Pill + Step + Read-Only Replay */}
-      <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void executePaced()}
-          disabled={isBusy || isReplaying}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA4B35] px-4 py-1.5 text-xs font-semibold text-white shadow-[0_2px_6px_rgba(234,75,53,0.25)] transition hover:bg-[#DC3D27] disabled:opacity-50"
-        >
-          <Play className="h-3.5 w-3.5 fill-current" />
-          {isTerminal ? "Re-run" : "Execute"}
-        </button>
+      {/* Bottom-center Execution Controls: Execute / Pause / Resume + Step + Speed + Read-Only Replay */}
+      <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-[#E8E8EC] bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur-xs">
+        {run?.status === "stopped" ? (
+          <button
+            type="button"
+            onClick={() => void authorizeNewRunAfterStop()}
+            disabled={isBusy || isReplaying}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA4B35] px-3.5 py-1.5 text-xs font-semibold text-white shadow-[0_2px_6px_rgba(234,75,53,0.25)] transition hover:bg-[#DC3D27] disabled:opacity-50"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Authorize New Run
+          </button>
+        ) : isBusy && !run?.paused ? (
+          <button
+            type="button"
+            onClick={() => void pauseCurrentRun()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-1.5 text-xs font-semibold text-[#B45309] transition hover:bg-[#FEF3C7]"
+          >
+            <Pause className="h-3.5 w-3.5 fill-current" />
+            Pause
+          </button>
+        ) : run?.paused ? (
+          <button
+            type="button"
+            onClick={() => void resumeCurrentRun()}
+            disabled={isReplaying}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA4B35] px-3.5 py-1.5 text-xs font-semibold text-white shadow-[0_2px_6px_rgba(234,75,53,0.25)] transition hover:bg-[#DC3D27] disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            Resume
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void executePaced()}
+            disabled={isBusy || isReplaying}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#EA4B35] px-4 py-1.5 text-xs font-semibold text-white shadow-[0_2px_6px_rgba(234,75,53,0.25)] transition hover:bg-[#DC3D27] disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            {isTerminal ? "Re-run" : "Execute"}
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => void stepOnce()}
           disabled={isBusy || isReplaying || isTerminal}
-          className="inline-flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#3F3F46] shadow-2xs hover:bg-[#FAFAFA] disabled:opacity-40"
+          className="inline-flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#3F3F46] hover:bg-[#FAFAFA] disabled:opacity-40"
         >
           <StepForward className="h-3.5 w-3.5" />
           Step
         </button>
+
+        {/* Pacing & Replay Speed */}
+        <div
+          role="group"
+          aria-label="Replay speed"
+          className="inline-flex items-center rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] p-0.5"
+        >
+          {([0.5, 1, 2] as ReplaySpeed[]).map((spd) => (
+            <button
+              key={spd}
+              type="button"
+              onClick={() => setReplaySpeed(spd)}
+              className={`rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors ${
+                replaySpeed === spd
+                  ? "bg-white text-[#111827] shadow-2xs"
+                  : "text-[#71717A] hover:text-[#111827]"
+              }`}
+            >
+              {spd}×
+            </button>
+          ))}
+        </div>
 
         {isTerminal && (
           <button
@@ -332,7 +390,7 @@ export function NetworkCanvas() {
             onClick={() => void startReadOnlyReplay()}
             disabled={isBusy || isReplaying}
             title="Read-only replay: never mutates standing or creates obligations"
-            className="inline-flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#3F3F46] shadow-2xs hover:bg-[#FAFAFA] disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#3F3F46] hover:bg-[#FAFAFA] disabled:opacity-40"
           >
             <RotateCw className="h-3.5 w-3.5" />
             Replay

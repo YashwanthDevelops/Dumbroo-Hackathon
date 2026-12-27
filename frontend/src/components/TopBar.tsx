@@ -13,6 +13,7 @@ export function TopBar() {
     activeMode,
     setActiveMode,
     createFreshRun,
+    authorizeNewRunAfterStop,
     stopCurrentRun,
     isBusy,
   } = useNetworkStore();
@@ -20,6 +21,7 @@ export function TopBar() {
   const canStop =
     run !== null &&
     !["recommended", "escalated", "stopped", "failed"].includes(run.status);
+  const isStopped = run?.status === "stopped";
 
   return (
     <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#E8E8EC] bg-white px-3.5">
@@ -36,8 +38,18 @@ export function TopBar() {
           {run?.scenario_name ?? "Morning school run"}
         </span>
         {run && (
-          <span className="ml-1 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#71717A]">
-            {run.current_time} · {run.status}
+          <span
+            className={`ml-1 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+              run.status === "failed"
+                ? "border-[#FCA5A5] bg-[#FEF2F2] font-semibold text-[#991B1B]"
+                : run.status === "stopped"
+                  ? "border-[#FECACA] bg-[#FEF2F2] font-semibold text-[#DC2626]"
+                  : run.paused
+                    ? "border-[#FDE68A] bg-[#FFFBEB] font-semibold text-[#B45309]"
+                    : "border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]"
+            }`}
+          >
+            {run.current_time} · {run.paused ? `${run.status} (paused)` : run.status}
           </span>
         )}
       </div>
@@ -75,12 +87,14 @@ export function TopBar() {
 
         <button
           type="button"
-          onClick={() => void createFreshRun()}
+          onClick={() =>
+            void (isStopped ? authorizeNewRunAfterStop() : createFreshRun())
+          }
           disabled={isBusy}
           className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-medium text-[#18181B] hover:bg-[#FAFAFA] disabled:opacity-50"
         >
           <RotateCcw className="h-3 w-3" />
-          Reset
+          {isStopped ? "Authorize New Run" : "Reset"}
         </button>
 
         <button

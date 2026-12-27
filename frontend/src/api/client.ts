@@ -32,6 +32,10 @@ export const api = {
     presupplied_physical_status?: boolean;
     combined_riverside_provider?: boolean;
     concealed_common_error?: boolean;
+    continue_from_run_id?: string;
+    human_authorized?: boolean;
+    standing_overrides?: Record<string, number>;
+    timeout_providers?: string[];
   }) =>
     jsonFetch<RunState>("/runs", {
       method: "POST",
@@ -42,8 +46,39 @@ export const api = {
     jsonFetch<RunState>(`/runs/${runId}/step`, { method: "POST" }),
   executeRun: (runId: string) =>
     jsonFetch<RunState>(`/runs/${runId}/execute`, { method: "POST" }),
+  pauseRun: (runId: string) =>
+    jsonFetch<RunState>(`/runs/${runId}/pause`, { method: "POST" }),
+  resumeRun: (runId: string) =>
+    jsonFetch<RunState>(`/runs/${runId}/resume`, { method: "POST" }),
   stopRun: (runId: string) =>
     jsonFetch<RunState>(`/runs/${runId}/stop`, { method: "POST" }),
+  deliverLateReply: (
+    runId: string,
+    body?: { obligation_id?: string; provider_id?: string },
+  ) =>
+    jsonFetch<RunState>(`/runs/${runId}/late-reply`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  timeoutPending: (runId: string, reason?: string) =>
+    jsonFetch<RunState>(`/runs/${runId}/timeout`, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  injectFault: (runId: string, reason?: string) =>
+    jsonFetch<RunState>(`/runs/${runId}/fault`, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  updateAgentPermissions: (
+    runId: string,
+    agentId: string,
+    permissions: string[],
+  ) =>
+    jsonFetch<RunState>(`/runs/${runId}/agents/${agentId}/permissions`, {
+      method: "PATCH",
+      body: JSON.stringify({ permissions }),
+    }),
   applyCorrection: (
     runId: string,
     body: { observation: Observation; reason?: string },

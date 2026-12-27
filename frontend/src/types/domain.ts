@@ -255,6 +255,9 @@ export interface RunState {
   pending_obligation_id: string | null;
   error_message: string | null;
   stop_requested: boolean;
+  paused: boolean;
+  requires_human_authorization: boolean;
+  continued_from_run_id: string | null;
 }
 
 export interface ScenarioMeta {

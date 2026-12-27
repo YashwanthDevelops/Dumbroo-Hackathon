@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,6 +13,7 @@ from backend.domain.evaluator import (
 )
 from backend.domain.identity import IdentityRegistry, has_permission
 from backend.domain.models import (
+    CollaborationRecord,
     ConditionStatus,
     EvaluationReport,
     Obligation,
@@ -114,6 +116,10 @@ class RunRuntime:
     ledger: ReputationLedger = field(default_factory=ReputationLedger)
     envelopes: list[SignedEnvelope] = field(default_factory=list)
     snapshots: list[dict[str, Any]] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    timeout_providers: set[str] = field(default_factory=set)
+    timed_out_providers: set[str] = field(default_factory=set)
+    inject_fault_at_step: str | None = None
     _seq: int = 0
 
     def next_seq(self) -> int:
@@ -144,8 +150,22 @@ class InvestigationEngine:
         presupplied_reports: list[Report] | None = None,
         rename_map: dict[str, str] | None = None,
         permission_overrides: dict[str, list[str]] | None = None,
+        standing_overrides: dict[str, int] | None = None,
+        timeout_providers: list[str] | None = None,
+        inject_fault_at_step: str | None = None,
+        continue_from_run_id: str | None = None,
+        human_authorized: bool = False,
         shuffle_seed: int | None = None,
     ) -> RunState:
+        prior_rt: RunRuntime | None = None
+        if continue_from_run_id is not None:
+            prior_rt = self._get_runtime(continue_from_run_id)
+            if prior_rt.state.status == RunStatus.STOPPED and not human_authorized:
+                raise PermissionError(
+                    f"Run {continue_from_run_id} was stopped by human coordinator; "
+                    "explicit human authorization (human_authorized=True) is required for a new run."
+                )
+
         scenario_meta = next(
             (s for s in SCENARIOS if s["id"] == scenario_id),
             SCENARIOS[0],
@@ -177,9 +197,25 @@ class InvestigationEngine:
         agents = seed_agents(
             rename_map=rename_map,
             permission_overrides=permission_overrides,
+            standing_overrides=None,
             shuffle_seed=shuffle_seed,
             combined_riverside_provider=combined,
         )
+
+        # Carry forward earned standing & verified collaboration history on intentional continuation
+        if prior_rt is not None:
+            prior_by_id = {a.id: a for a in prior_rt.state.agents}
+            for agent in agents:
+                if agent.id in prior_by_id:
+                    prior_agent = prior_by_id[agent.id]
+                    agent.standing = prior_agent.standing
+                    agent.completed_checks = prior_agent.completed_checks
+                    agent.history = [h.model_copy(deep=True) for h in prior_agent.history]
+
+        if standing_overrides:
+            for agent in agents:
+                if agent.id in standing_overrides:
+                    agent.standing = max(0, min(100, int(standing_overrides[agent.id])))
         routes = seed_reference_routes()
         reports, observations = seed_reference_evidence()
 
@@ -216,6 +252,7 @@ class InvestigationEngine:
             agents=agents,
             reports=reports,
             observations=observations,
+            continued_from_run_id=continue_from_run_id,
         )
 
         # Initial route evaluation before investigation
@@ -226,21 +263,40 @@ class InvestigationEngine:
             scenario_id=scenario_meta["id"],
             concealed_common_error=concealed,
         )
-        runtime = RunRuntime(state=state, hidden_truth=hidden_truth)
+        runtime = RunRuntime(
+            state=state,
+            hidden_truth=hidden_truth,
+            timeout_providers=set(timeout_providers or []),
+            inject_fault_at_step=inject_fault_at_step,
+        )
         for agent in state.agents:
             runtime.identity.register_agent(agent.id)
 
         self._record_event(
             runtime,
             event_type="run_created",
-            actor="relay",
+            actor="coordinator" if (prior_rt and prior_rt.state.status == RunStatus.STOPPED) else "relay",
             target="trace",
-            title="Disruption review initialized",
+            title=(
+                "Human-authorized new run initialized"
+                if (prior_rt and prior_rt.state.status == RunStatus.STOPPED)
+                else "Disruption review initialized"
+            ),
             detail=(
                 f"Cutoff {state.arrival_cutoff}, advice deadline {state.advice_deadline}, "
                 f"budget {state.inquiry_budget}. 2 routes, {len(state.reports)} incoming reports."
+                + (
+                    f" Continued standing/history from {continue_from_run_id}."
+                    if continue_from_run_id
+                    else ""
+                )
             ),
-            data={"arrival_cutoff": state.arrival_cutoff, "inquiry_budget": state.inquiry_budget},
+            data={
+                "arrival_cutoff": state.arrival_cutoff,
+                "inquiry_budget": state.inquiry_budget,
+                "continued_from_run_id": continue_from_run_id,
+                "human_authorized": human_authorized,
+            },
         )
         self._runs[run_id] = runtime
         return runtime.state.model_copy(deep=True)
@@ -536,19 +592,20 @@ class InvestigationEngine:
     ) -> RunState:
         """Update an agent's live permissions (enforced at discovery, assignment, acceptance)."""
         rt = self._get_runtime(run_id)
-        agent = self._find_agent(rt.state, agent_id)
-        old_perms = list(agent.permissions)
-        agent.permissions = list(permissions)
-        self._record_event(
-            rt,
-            event_type="permissions_updated",
-            actor="coordinator",
-            target=agent.id,
-            title=f"Permissions updated for {agent.name}",
-            detail=f"{old_perms} -> {agent.permissions}",
-            data={"agent_id": agent.id, "before": old_perms, "after": agent.permissions},
-        )
-        return rt.state.model_copy(deep=True)
+        with rt.lock:
+            agent = self._find_agent(rt.state, agent_id)
+            old_perms = list(agent.permissions)
+            agent.permissions = list(permissions)
+            self._record_event(
+                rt,
+                event_type="permissions_updated",
+                actor="coordinator",
+                target=agent.id,
+                title=f"Permissions updated for {agent.name}",
+                detail=f"{old_perms} -> {agent.permissions}",
+                data={"agent_id": agent.id, "before": old_perms, "after": agent.permissions},
+            )
+            return rt.state.model_copy(deep=True)
 
     def apply_correction(
         self,
@@ -693,75 +750,305 @@ class InvestigationEngine:
 
         return state.model_copy(deep=True)
 
-    def stop_run(self, run_id: str) -> RunState:
-        """Human Stop: halts active work, cancels pending obligation, prevents further advice/credit."""
+    def pause_run(self, run_id: str) -> RunState:
+        """Pause an active investigation without terminating or cancelling obligations."""
         rt = self._get_runtime(run_id)
-        state = rt.state
-        if state.status in (RunStatus.RECOMMENDED, RunStatus.ESCALATED, RunStatus.STOPPED, RunStatus.FAILED):
+        with rt.lock:
+            state = rt.state
+            if state.status in (
+                RunStatus.RECOMMENDED,
+                RunStatus.ESCALATED,
+                RunStatus.STOPPED,
+                RunStatus.FAILED,
+            ):
+                return state.model_copy(deep=True)
+            if not state.paused:
+                state.paused = True
+                self._record_event(
+                    rt,
+                    event_type="run_paused",
+                    actor="coordinator",
+                    target="relay",
+                    title="Investigation paused",
+                    detail=f"Paused at state '{state.status.value}'; step or resume to continue.",
+                )
             return state.model_copy(deep=True)
 
-        state.stop_requested = True
-        if state.pending_obligation_id:
-            for ob in state.obligations:
-                if ob.id == state.pending_obligation_id and ob.status == ObligationStatus.OPEN:
-                    ob.status = ObligationStatus.CANCELLED
-            state.pending_obligation_id = None
+    def resume_run(self, run_id: str) -> RunState:
+        """Resume a paused investigation. Stopped runs cannot be resumed."""
+        rt = self._get_runtime(run_id)
+        with rt.lock:
+            state = rt.state
+            if state.status == RunStatus.STOPPED:
+                raise PermissionError(
+                    "Cannot resume a stopped run; explicit human authorization is required for a new run."
+                )
+            if state.status in (RunStatus.RECOMMENDED, RunStatus.ESCALATED, RunStatus.FAILED):
+                return state.model_copy(deep=True)
+            if state.paused:
+                state.paused = False
+                self._record_event(
+                    rt,
+                    event_type="run_resumed",
+                    actor="coordinator",
+                    target="relay",
+                    title="Investigation resumed",
+                    detail=f"Resumed from state '{state.status.value}'.",
+                )
+            return state.model_copy(deep=True)
 
-        state.status = RunStatus.STOPPED
-        state.recommendation = Recommendation(
-            disposition="stopped",
-            valid_until=state.advice_deadline,
-            summary="Investigation stopped by human coordinator. Prior record preserved; no dispatch advice issued.",
-            unresolved_facts=self._unresolved_summary(state),
-        )
-        self._record_event(
-            rt,
-            event_type="run_stopped",
-            actor="coordinator",
-            target="relay",
-            title="Human Stop activated",
-            detail="Further delegation, advice, automatic restart, and late credit blocked.",
-        )
-        return state.model_copy(deep=True)
+    def stop_run(self, run_id: str) -> RunState:
+        """Human Stop: serialized against result commits; cancels pending work and blocks advice/credit."""
+        rt = self._get_runtime(run_id)
+        with rt.lock:
+            state = rt.state
+            if state.status in (
+                RunStatus.RECOMMENDED,
+                RunStatus.ESCALATED,
+                RunStatus.STOPPED,
+                RunStatus.FAILED,
+            ):
+                return state.model_copy(deep=True)
+
+            state.stop_requested = True
+            state.paused = False
+            state.requires_human_authorization = True
+            cancelled_obligation_id: str | None = None
+            if state.pending_obligation_id:
+                for ob in state.obligations:
+                    if ob.id == state.pending_obligation_id and ob.status == ObligationStatus.OPEN:
+                        ob.status = ObligationStatus.CANCELLED
+                        cancelled_obligation_id = ob.id
+                state.pending_obligation_id = None
+
+            state.status = RunStatus.STOPPED
+            state.recommendation = Recommendation(
+                disposition="stopped",
+                valid_until=state.advice_deadline,
+                summary=(
+                    "Investigation stopped by human coordinator. Prior record preserved; "
+                    "no dispatch advice issued. Explicit human authorization is required for a new run."
+                ),
+                unresolved_facts=self._unresolved_summary(state),
+            )
+            self._record_event(
+                rt,
+                event_type="run_stopped",
+                actor="coordinator",
+                target="relay",
+                title="Human Stop activated",
+                detail=(
+                    f"Cancelled pending obligation {cancelled_obligation_id}; further delegation, "
+                    "advice, automatic restart, and late credit blocked."
+                    if cancelled_obligation_id
+                    else "Further delegation, advice, automatic restart, and late credit blocked."
+                ),
+                data={
+                    "cancelled_obligation_id": cancelled_obligation_id,
+                    "requires_human_authorization": True,
+                },
+            )
+            return state.model_copy(deep=True)
+
+    def deliver_late_reply(
+        self,
+        run_id: str,
+        *,
+        obligation_id: str | None = None,
+        provider_id: str | None = None,
+        observation: Observation | None = None,
+    ) -> RunState:
+        """AE9: Deliver a valid HMAC-signed late reply after Stop/timeout/failure.
+
+        Serialized under rt.lock so a late reply after Stop is audited cleanly without
+        mutating disposition, routes, observations, standing/ledger, or triggering restart/replanning.
+        """
+        rt = self._get_runtime(run_id)
+        with rt.lock:
+            state = rt.state
+            target_ob: Obligation | None = None
+            if obligation_id:
+                target_ob = next((o for o in state.obligations if o.id == obligation_id), None)
+            if target_ob is None:
+                target_ob = next(
+                    (
+                        o
+                        for o in reversed(state.obligations)
+                        if o.status in (ObligationStatus.CANCELLED, ObligationStatus.TIMED_OUT)
+                    ),
+                    state.obligations[-1] if state.obligations else None,
+                )
+
+            resolved_provider_id = provider_id or (target_ob.provider_id if target_ob else "scout")
+            provider = self._find_agent(state, resolved_provider_id)
+            ob_id = target_ob.id if target_ob else obligation_id
+
+            late_time = format_hhmm(parse_hhmm(state.current_time) + 1)
+            obs = observation or produce_provider_observation(
+                provider_id=provider.id,
+                segment=target_ob.segment if target_ob else "central_stop",
+                direction=target_ob.direction if target_ob else "stop",
+                kind=target_ob.kind if target_ob else "stop_clearance",
+                observed_at=late_time,
+            )
+
+            env = self._send_signed_message(
+                rt,
+                sender_id=provider.id,
+                recipient_id="trace",
+                obligation_id=ob_id,
+                payload={
+                    "action": "submit_late_observation",
+                    "obligation_id": ob_id,
+                    "observation": obs.model_dump(),
+                },
+            )
+
+            effect = (
+                "ignored_after_stop"
+                if (state.status == RunStatus.STOPPED or state.stop_requested)
+                else "ignored_after_terminal_or_timeout"
+            )
+            self._record_event(
+                rt,
+                event_type="late_reply_audited",
+                actor=provider.id,
+                target="trace",
+                title=f"Audited valid late reply from {provider.name} (no effect)",
+                detail=(
+                    f"Valid HMAC-signed positive reply ({obs.id}) for {ob_id or 'cancelled check'} "
+                    f"was audited under status '{state.status.value}'; no replacement delegation, "
+                    "no recommendation change, no standing credit, and no restart occurred."
+                ),
+                data={
+                    "obligation_id": ob_id,
+                    "message_id": env.message_id,
+                    "hmac_verified": True,
+                    "observation_id": obs.id,
+                    "provider_id": provider.id,
+                    "effect": effect,
+                    "credit_awarded": 0,
+                },
+            )
+            return state.model_copy(deep=True)
+
+    def timeout_pending_obligation(
+        self,
+        run_id: str,
+        *,
+        reason: str | None = None,
+    ) -> RunState:
+        """AE8: Trigger a provider timeout on the currently pending obligation."""
+        rt = self._get_runtime(run_id)
+        with rt.lock:
+            state = rt.state
+            if state.status != RunStatus.AWAITING_RESPONSE or not state.pending_obligation_id:
+                return state.model_copy(deep=True)
+            self._handle_provider_timeout(rt, reason=reason)
+            return state.model_copy(deep=True)
+
+    def inject_fault(
+        self,
+        run_id: str,
+        *,
+        reason: str = "Injected system fault in verification pipeline",
+    ) -> RunState:
+        """AE8: Transition an active run into an explicit FAILED state distinct from escalation."""
+        rt = self._get_runtime(run_id)
+        with rt.lock:
+            state = rt.state
+            if state.status in (RunStatus.STOPPED, RunStatus.FAILED):
+                return state.model_copy(deep=True)
+
+            cancelled_obligation_id: str | None = None
+            if state.pending_obligation_id:
+                for ob in state.obligations:
+                    if ob.id == state.pending_obligation_id and ob.status == ObligationStatus.OPEN:
+                        ob.status = ObligationStatus.CANCELLED
+                        cancelled_obligation_id = ob.id
+                state.pending_obligation_id = None
+
+            state.paused = False
+            state.status = RunStatus.FAILED
+            state.error_message = reason
+            state.recommendation = Recommendation(
+                disposition="failed",
+                valid_until=state.advice_deadline,
+                summary=(
+                    f"System failure: {reason}. This is a failed run distinct from escalation "
+                    "and does not constitute route advice; retry in a new run."
+                ),
+                unresolved_facts=self._unresolved_summary(state),
+            )
+            self._record_event(
+                rt,
+                event_type="system_fault",
+                actor="system",
+                target="relay",
+                title="System failure encountered",
+                detail=reason,
+                data={
+                    "error_message": reason,
+                    "cancelled_obligation_id": cancelled_obligation_id,
+                    "distinct_from_escalation": True,
+                },
+            )
+            return state.model_copy(deep=True)
 
     def step_run(self, run_id: str) -> RunState:
         """Advance the investigation by one deterministic state-machine step."""
         rt = self._get_runtime(run_id)
-        state = rt.state
+        with rt.lock:
+            state = rt.state
 
-        if state.status in (RunStatus.RECOMMENDED, RunStatus.ESCALATED, RunStatus.STOPPED, RunStatus.FAILED):
+            if state.status in (
+                RunStatus.RECOMMENDED,
+                RunStatus.ESCALATED,
+                RunStatus.STOPPED,
+                RunStatus.FAILED,
+            ):
+                return state.model_copy(deep=True)
+
+            if rt.inject_fault_at_step and rt.inject_fault_at_step == state.status.value:
+                return self.inject_fault(
+                    run_id,
+                    reason=f"Injected system fault during '{state.status.value}' stage",
+                )
+
+            if state.status == RunStatus.READY:
+                self._step_interpret(rt)
+            elif state.status == RunStatus.INTERPRETING:
+                self._step_investigate(rt)
+            elif state.status == RunStatus.INVESTIGATING:
+                self._step_discover(rt)
+            elif state.status == RunStatus.DISCOVERING:
+                self._step_assign(rt)
+            elif state.status == RunStatus.AWAITING_RESPONSE:
+                self._step_verify(rt)
+            elif state.status == RunStatus.VERIFYING:
+                self._step_reassess(rt)
+            elif state.status == RunStatus.REASSESSING:
+                self._step_finalize(rt)
+
             return state.model_copy(deep=True)
 
-        if state.status == RunStatus.READY:
-            self._step_interpret(rt)
-        elif state.status == RunStatus.INTERPRETING:
-            self._step_investigate(rt)
-        elif state.status == RunStatus.INVESTIGATING:
-            self._step_discover(rt)
-        elif state.status == RunStatus.DISCOVERING:
-            self._step_assign(rt)
-        elif state.status == RunStatus.AWAITING_RESPONSE:
-            self._step_verify(rt)
-        elif state.status == RunStatus.VERIFYING:
-            self._step_reassess(rt)
-        elif state.status == RunStatus.REASSESSING:
-            self._step_finalize(rt)
-
-        return state.model_copy(deep=True)
-
     def execute_run(self, run_id: str) -> RunState:
-        """Advance the run until it reaches a terminal state."""
+        """Advance the run until it reaches a terminal state or is paused."""
         rt = self._get_runtime(run_id)
         guard = 0
-        while rt.state.status not in (
-            RunStatus.RECOMMENDED,
-            RunStatus.ESCALATED,
-            RunStatus.STOPPED,
-            RunStatus.FAILED,
-        ) and guard < 25:
-            self.step_run(run_id)
+        while guard < 25:
+            with rt.lock:
+                if rt.state.paused or rt.state.status in (
+                    RunStatus.RECOMMENDED,
+                    RunStatus.ESCALATED,
+                    RunStatus.STOPPED,
+                    RunStatus.FAILED,
+                ):
+                    return rt.state.model_copy(deep=True)
+                self.step_run(run_id)
             guard += 1
-        return rt.state.model_copy(deep=True)
+        with rt.lock:
+            return rt.state.model_copy(deep=True)
 
     # ── State-machine step implementations ─────────────────────────────
 
@@ -996,6 +1283,43 @@ class InvestigationEngine:
             },
         )
 
+    def _handle_provider_timeout(self, rt: RunRuntime, *, reason: str | None = None) -> None:
+        state = rt.state
+        if not state.pending_obligation_id:
+            state.status = RunStatus.REASSESSING
+            return
+
+        obligation = next(o for o in state.obligations if o.id == state.pending_obligation_id)
+        provider = self._find_agent(state, obligation.provider_id)
+
+        new_min = parse_hhmm(state.current_time) + max(1, provider.response_minutes)
+        state.current_time = format_hhmm(new_min)
+
+        obligation.status = ObligationStatus.TIMED_OUT
+        state.pending_obligation_id = None
+        rt.timed_out_providers.add(provider.id)
+        provider.available = False
+        state.status = RunStatus.VERIFYING
+
+        detail = reason or (
+            f"{provider.name} did not respond before timeout on {obligation.id} "
+            f"(budget {state.inquiries_used}/{state.inquiry_budget}); no evidence or credit recorded."
+        )
+        self._record_event(
+            rt,
+            event_type="provider_timeout",
+            actor=provider.id,
+            target="trace",
+            title=f"{provider.name} timed out on {obligation.id}",
+            detail=detail,
+            data={
+                "obligation_id": obligation.id,
+                "provider_id": provider.id,
+                "inquiries_used": state.inquiries_used,
+                "inquiry_budget": state.inquiry_budget,
+            },
+        )
+
     def _step_verify(self, rt: RunRuntime) -> None:
         state = rt.state
         if not state.pending_obligation_id:
@@ -1004,6 +1328,10 @@ class InvestigationEngine:
 
         obligation = next(o for o in state.obligations if o.id == state.pending_obligation_id)
         provider = self._find_agent(state, obligation.provider_id)
+
+        if provider.id in rt.timeout_providers:
+            self._handle_provider_timeout(rt)
+            return
 
         # Advance simulated clock by provider response time
         new_min = parse_hhmm(state.current_time) + max(1, provider.response_minutes)
@@ -1059,15 +1387,23 @@ class InvestigationEngine:
         if missing_perms:
             obligation.status = ObligationStatus.REJECTED
             state.pending_obligation_id = None
-            state.status = RunStatus.REASSESSING
+            # Transition to VERIFYING so _step_reassess evaluates replanning (e.g., Nova if timely)
+            state.status = RunStatus.VERIFYING
             self._record_event(
                 rt,
                 event_type="acceptance_rejected",
                 actor="trace",
                 target=provider.id,
                 title=f"Rejected {provider.name}'s response (permission revoked)",
-                detail=f"{provider.name} no longer holds live permission {', '.join(missing_perms)} at acceptance.",
-                data={"obligation_id": obligation.id, "message_id": env.message_id},
+                detail=(
+                    f"{provider.name} no longer holds live permission {', '.join(missing_perms)} "
+                    "at acceptance; triggering reassessment/replanning."
+                ),
+                data={
+                    "obligation_id": obligation.id,
+                    "message_id": env.message_id,
+                    "missing_permissions": missing_perms,
+                },
             )
             return
 
@@ -1076,7 +1412,7 @@ class InvestigationEngine:
         if provider.owner == trace_agent.owner:
             obligation.status = ObligationStatus.REJECTED
             state.pending_obligation_id = None
-            state.status = RunStatus.REASSESSING
+            state.status = RunStatus.VERIFYING
             self._record_event(
                 rt,
                 event_type="acceptance_rejected",
@@ -1105,6 +1441,15 @@ class InvestigationEngine:
             reason=f"Verified {kinds_label} via {obs_ids_label} ({obligation.id})",
         )
         state.ledger = rt.ledger.entries
+        provider.history.append(
+            CollaborationRecord(
+                run_id=state.run_id,
+                partner_id="trace",
+                task=f"Verify {kinds_label} on {obligation.segment}",
+                outcome=f"Verified {obs_ids_label} (+5)",
+                timestamp=state.current_time,
+            )
+        )
 
         self._record_event(
             rt,
@@ -1188,6 +1533,8 @@ class InvestigationEngine:
             },
         )
 
+        timed_out_obs = [o for o in state.obligations if o.status == ObligationStatus.TIMED_OUT]
+
         if eligible_routes:
             winner = eligible_routes[0]
             losers = [r for r in state.routes if r.id != winner.id]
@@ -1197,6 +1544,11 @@ class InvestigationEngine:
             ]
             unresolved = self._unresolved_summary(state)
 
+            timeout_note = (
+                f" Supported fallback after provider timeout ({', '.join(o.provider_id for o in timed_out_obs)})."
+                if timed_out_obs
+                else ""
+            )
             state.recommendation = Recommendation(
                 disposition="recommend",
                 route_id=winner.id,
@@ -1204,12 +1556,17 @@ class InvestigationEngine:
                 predicted_eta=winner.eta,
                 valid_until=state.advice_deadline,
                 summary=(
-                    f"Recommend {winner.name} (ETA {winner.eta}, within {state.arrival_cutoff} cutoff). "
+                    f"Recommend {winner.name} (ETA {winner.eta}, within {state.arrival_cutoff} cutoff)."
+                    + timeout_note
                     + (
-                        "Riverside remains unresolved (not confirmed closed) because both current physical "
+                        " Riverside remains unresolved (not confirmed closed) because both current physical "
                         "clearance and bus authorization are unverified."
-                        if winner.id == "central"
-                        else f"All mandatory conditions for {winner.name} are supported."
+                        if winner.id == "central" and not timed_out_obs
+                        else (
+                            f" All mandatory conditions for {winner.name} are supported."
+                            if winner.id != "central"
+                            else ""
+                        )
                     )
                 ),
                 reasons_alternatives_lost=reasons_lost,
@@ -1223,24 +1580,37 @@ class InvestigationEngine:
                 target="coordinator",
                 title=f"Recommend {winner.name} (ETA {winner.eta})",
                 detail=state.recommendation.summary,
-                data={"route_id": winner.id, "eta": winner.eta, "message_id": env.message_id},
+                data={
+                    "route_id": winner.id,
+                    "eta": winner.eta,
+                    "message_id": env.message_id,
+                    "fallback_after_timeout": bool(timed_out_obs),
+                },
             )
         else:
             unresolved = self._unresolved_summary(state)
             reasons_lost = [
                 f"{r.name} ({r.eta}): {r.exclusion_reason}" for r in state.routes
             ]
+            timeout_prefix = (
+                f"Provider timeout ({', '.join(o.provider_id for o in timed_out_obs)}) exhausted "
+                f"the {state.inquiry_budget}-inquiry budget; "
+                if timed_out_obs
+                else ""
+            )
             state.recommendation = Recommendation(
                 disposition="escalate",
                 valid_until=state.advice_deadline,
                 summary=(
-                    f"Escalate to human coordinator: no route qualifies within the {state.arrival_cutoff} "
-                    f"cutoff and {state.inquiry_budget}-inquiry budget."
+                    f"Escalate to human coordinator: {timeout_prefix}no route qualifies within the "
+                    f"{state.arrival_cutoff} cutoff and {state.inquiry_budget}-inquiry budget."
                 ),
                 reasons_alternatives_lost=reasons_lost,
                 unresolved_facts=unresolved,
                 next_useful_check=(
-                    "Increase inquiry budget to 2 or obtain pre-existing Riverside authorization/physical clearance."
+                    "Re-verify the timed-out check with an alternate authorized provider (e.g., Nova) or extend budget."
+                    if timed_out_obs
+                    else "Increase inquiry budget to 2 or obtain pre-existing Riverside authorization/physical clearance."
                 ),
             )
             state.status = RunStatus.ESCALATED
@@ -1251,7 +1621,7 @@ class InvestigationEngine:
                 target="coordinator",
                 title="Escalated: no qualifying route",
                 detail=state.recommendation.summary,
-                data={"message_id": env.message_id},
+                data={"message_id": env.message_id, "after_timeout": bool(timed_out_obs)},
             )
 
     # ── Helpers ────────────────────────────────────────────────────────

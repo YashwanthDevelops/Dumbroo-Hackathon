@@ -6,6 +6,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from backend.domain.attacks import (
+    AttackCaseSnapshot,
+    AttackExecutionResult,
+    AttackLabEngine,
+    AttackSuiteReport,
+)
 from backend.domain.engine import InvestigationEngine
 from backend.domain.models import (
     EvaluationReport,
@@ -31,7 +37,26 @@ class CreateRunRequest(BaseModel):
     presupplied_reports: list[Report] | None = None
     rename_map: dict[str, str] | None = None
     permission_overrides: dict[str, list[str]] | None = None
+    standing_overrides: dict[str, int] | None = None
+    timeout_providers: list[str] | None = None
+    inject_fault_at_step: str | None = None
+    continue_from_run_id: str | None = None
+    human_authorized: bool = False
     shuffle_seed: int | None = None
+
+
+class LateReplyRequest(BaseModel):
+    obligation_id: str | None = None
+    provider_id: str | None = None
+    observation: Observation | None = None
+
+
+class TimeoutRequest(BaseModel):
+    reason: str | None = None
+
+
+class InjectFaultRequest(BaseModel):
+    reason: str = "Injected system fault in verification pipeline"
 
 
 class UpdatePermissionsRequest(BaseModel):
@@ -72,6 +97,7 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     )
 
     engine = InvestigationEngine()
+    attack_lab = AttackLabEngine()
     store = SQLiteRunStore(db_path=db_path)
 
     @app.get("/api/health")
@@ -85,20 +111,30 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     @app.post("/api/runs", response_model=RunState, status_code=201)
     def create_run(req: CreateRunRequest | None = None) -> RunState:
         body = req or CreateRunRequest()
-        state = engine.create_run(
-            scenario_id=body.scenario_id,
-            arrival_cutoff=body.arrival_cutoff,
-            inquiry_budget=body.inquiry_budget,
-            presupplied_authorization=body.presupplied_authorization,
-            presupplied_physical_status=body.presupplied_physical_status,
-            combined_riverside_provider=body.combined_riverside_provider,
-            concealed_common_error=body.concealed_common_error,
-            presupplied_observations=body.presupplied_observations,
-            presupplied_reports=body.presupplied_reports,
-            rename_map=body.rename_map,
-            permission_overrides=body.permission_overrides,
-            shuffle_seed=body.shuffle_seed,
-        )
+        try:
+            state = engine.create_run(
+                scenario_id=body.scenario_id,
+                arrival_cutoff=body.arrival_cutoff,
+                inquiry_budget=body.inquiry_budget,
+                presupplied_authorization=body.presupplied_authorization,
+                presupplied_physical_status=body.presupplied_physical_status,
+                combined_riverside_provider=body.combined_riverside_provider,
+                concealed_common_error=body.concealed_common_error,
+                presupplied_observations=body.presupplied_observations,
+                presupplied_reports=body.presupplied_reports,
+                rename_map=body.rename_map,
+                permission_overrides=body.permission_overrides,
+                standing_overrides=body.standing_overrides,
+                timeout_providers=body.timeout_providers,
+                inject_fault_at_step=body.inject_fault_at_step,
+                continue_from_run_id=body.continue_from_run_id,
+                human_authorized=body.human_authorized,
+                shuffle_seed=body.shuffle_seed,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         store.save_run(state)
         return state
 
@@ -127,10 +163,71 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.post("/api/runs/{run_id}/pause", response_model=RunState)
+    def pause_run(run_id: str) -> RunState:
+        try:
+            state = engine.pause_run(run_id)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/resume", response_model=RunState)
+    def resume_run(run_id: str) -> RunState:
+        try:
+            state = engine.resume_run(run_id)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.post("/api/runs/{run_id}/stop", response_model=RunState)
     def stop_run(run_id: str) -> RunState:
         try:
             state = engine.stop_run(run_id)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/late-reply", response_model=RunState)
+    def deliver_late_reply(
+        run_id: str, req: LateReplyRequest | None = None
+    ) -> RunState:
+        body = req or LateReplyRequest()
+        try:
+            state = engine.deliver_late_reply(
+                run_id,
+                obligation_id=body.obligation_id,
+                provider_id=body.provider_id,
+                observation=body.observation,
+            )
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/timeout", response_model=RunState)
+    def timeout_pending(
+        run_id: str, req: TimeoutRequest | None = None
+    ) -> RunState:
+        body = req or TimeoutRequest()
+        try:
+            state = engine.timeout_pending_obligation(run_id, reason=body.reason)
+            store.save_run(state)
+            return state
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/fault", response_model=RunState)
+    def inject_fault(
+        run_id: str, req: InjectFaultRequest | None = None
+    ) -> RunState:
+        body = req or InjectFaultRequest()
+        try:
+            state = engine.inject_fault(run_id, reason=body.reason)
             store.save_run(state)
             return state
         except KeyError as exc:
@@ -226,6 +323,35 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     def evaluate_run(run_id: str) -> EvaluationReport:
         try:
             return engine.evaluate_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Attack Lab endpoints (AE10–AE12, controls, honest uncertainty)
+    # ------------------------------------------------------------------
+    @app.get("/api/attacks", response_model=list[AttackCaseSnapshot])
+    def list_attack_cases() -> list[AttackCaseSnapshot]:
+        return attack_lab.list_cases()
+
+    @app.post("/api/attacks/run-all", response_model=AttackSuiteReport)
+    def run_all_attacks() -> AttackSuiteReport:
+        return attack_lab.run_all()
+
+    @app.post("/api/attacks/reset", response_model=list[AttackCaseSnapshot])
+    def reset_all_attacks() -> list[AttackCaseSnapshot]:
+        return attack_lab.reset_all()
+
+    @app.post("/api/attacks/{case_id}/run", response_model=AttackExecutionResult)
+    def run_attack_case(case_id: str) -> AttackExecutionResult:
+        try:
+            return attack_lab.run_case(case_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/attacks/{case_id}/reset", response_model=AttackCaseSnapshot)
+    def reset_attack_case(case_id: str) -> AttackCaseSnapshot:
+        try:
+            return attack_lab.reset_case(case_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

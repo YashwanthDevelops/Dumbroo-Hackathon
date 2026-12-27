@@ -15,8 +15,22 @@ function eventBadge(type: string): { label: string; cls: string } {
       return { label: "ADVICE", cls: "bg-[#ECFDF5] text-[#047857]" };
     case "escalation_issued":
       return { label: "ESCALATE", cls: "bg-[#FEF3C7] text-[#B45309]" };
+    case "run_paused":
+      return { label: "PAUSED", cls: "bg-[#FEF3C7] text-[#B45309]" };
+    case "run_resumed":
+      return { label: "RESUMED", cls: "bg-[#EEF2FF] text-[#4338CA]" };
     case "run_stopped":
       return { label: "STOPPED", cls: "bg-[#FEE2E2] text-[#B91C1C]" };
+    case "late_reply_audited":
+      return { label: "LATE AUDIT", cls: "bg-[#FEE2E2] text-[#991B1B]" };
+    case "acceptance_rejected":
+      return { label: "REVOKED", cls: "bg-[#FEF3C7] text-[#92400E]" };
+    case "provider_timeout":
+      return { label: "TIMEOUT", cls: "bg-[#FEF3C7] text-[#B45309]" };
+    case "system_fault":
+      return { label: "FAULT", cls: "bg-[#FEE2E2] text-[#7F1D1D]" };
+    case "reassess_continue":
+      return { label: "REPLAN", cls: "bg-[#EEF2FF] text-[#4338CA]" };
     default:
       return { label: "EVENT", cls: "bg-[#F4F4F5] text-[#52525B]" };
   }

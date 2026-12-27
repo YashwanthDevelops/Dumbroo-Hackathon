@@ -1,4 +1,4 @@
-import { CheckCircle2, Lock, ShieldAlert, UserCheck } from "lucide-react";
+import { AlertOctagon, CheckCircle2, Clock, Lock, ShieldAlert, UserCheck } from "lucide-react";
 import { useNetworkStore, type InspectorTab } from "../store/useNetworkStore";
 
 const TABS: { id: InspectorTab; label: string }[] = [
@@ -15,11 +15,23 @@ export function InspectorPanel() {
     inspectorTab,
     setInspectorTab,
     applyRiversideRestriction,
+    authorizeNewRunAfterStop,
+    deliverLateReply,
+    triggerPendingTimeout,
+    injectSystemFault,
+    revokeAgentPermissions,
+    createFreshRun,
     isBusy,
   } = useNetworkStore();
 
   const agent = run?.agents.find((a) => a.id === selectedAgentId) ?? run?.agents[0];
   const rec = run?.recommendation;
+  const pendingObligation = run?.pending_obligation_id
+    ? run.obligations.find((o) => o.id === run.pending_obligation_id) ?? null
+    : null;
+  const isTerminal =
+    run !== null &&
+    ["recommended", "escalated", "stopped", "failed"].includes(run.status);
 
   return (
     <aside className="flex w-72 shrink-0 flex-col border-l border-[#E8E8EC] bg-white">
@@ -66,26 +78,37 @@ export function InspectorPanel() {
                 className={`rounded-lg border p-2.5 ${
                   rec.disposition === "recommend"
                     ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]"
-                    : rec.disposition === "stopped"
-                      ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
-                      : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+                    : rec.disposition === "failed"
+                      ? "border-[#FCA5A5] bg-[#FEF2F2] text-[#7F1D1D]"
+                      : rec.disposition === "stopped"
+                        ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+                        : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
                 }`}
               >
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold">
                   {rec.disposition === "recommend" ? (
                     <CheckCircle2 className="h-3.5 w-3.5 text-[#15803D]" />
+                  ) : rec.disposition === "failed" ? (
+                    <AlertOctagon className="h-3.5 w-3.5 text-[#B91C1C]" />
                   ) : (
                     <ShieldAlert className="h-3.5 w-3.5" />
                   )}
                   <span>
                     {rec.disposition === "recommend"
                       ? `Recommend ${rec.route_name} (${rec.predicted_eta})`
-                      : rec.disposition === "stopped"
-                        ? "Stopped by Coordinator"
-                        : "Escalate to Coordinator"}
+                      : rec.disposition === "failed"
+                        ? "System Failure (Distinct from Escalation)"
+                        : rec.disposition === "stopped"
+                          ? "Stopped by Coordinator"
+                          : "Escalate to Coordinator"}
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed">{rec.summary}</p>
+                {rec.disposition === "failed" && run?.error_message && (
+                  <div className="mt-1.5 rounded bg-white/70 px-2 py-1 font-mono text-[10px] text-[#991B1B]">
+                    fault: {run.error_message}
+                  </div>
+                )}
                 {rec.unresolved_facts.length > 0 && rec.disposition === "escalate" && (
                   <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[10.5px]">
                     {rec.unresolved_facts.map((fact) => (
@@ -103,6 +126,78 @@ export function InspectorPanel() {
                     Apply 08:06 bus restriction (AE7)
                   </button>
                 )}
+                {rec.disposition === "stopped" && (
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    {run && run.obligations.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void deliverLateReply()}
+                        className="w-full rounded-md border border-[#FCA5A5] bg-white px-2 py-1 text-[10.5px] font-semibold text-[#991B1B] hover:bg-[#FEE2E2] disabled:opacity-50"
+                      >
+                        Deliver valid late reply (AE9)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void authorizeNewRunAfterStop()}
+                      className="w-full rounded-md bg-[#DC2626] px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                    >
+                      Authorize New Run
+                    </button>
+                  </div>
+                )}
+                {rec.disposition === "failed" && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void createFreshRun()}
+                    className="mt-2 w-full rounded-md bg-[#991B1B] px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-[#7F1D1D] disabled:opacity-50"
+                  >
+                    Retry in New Run
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Mid-flight Judge Controls (AE6 / AE8) */}
+            {run && !isTerminal && (
+              <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+                <div className="mb-1.5 flex items-center gap-1 text-[10px] font-semibold tracking-wider text-[#71717A] uppercase">
+                  <Clock className="h-3 w-3" />
+                  <span>Mid-Flight Controls</span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {pendingObligation && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void revokeAgentPermissions(pendingObligation.provider_id)}
+                        className="w-full rounded-md border border-[#F59E0B] bg-[#FFFBEB] px-2 py-1 text-[10.5px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-50"
+                      >
+                        Revoke {pendingObligation.provider_id} access mid-flight (AE6)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void triggerPendingTimeout()}
+                        className="w-full rounded-md border border-[#D4D4D8] bg-white px-2 py-1 text-[10.5px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5] disabled:opacity-50"
+                      >
+                        Simulate provider timeout (AE8)
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void injectSystemFault()}
+                    className="w-full rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[10.5px] font-medium text-[#991B1B] hover:bg-[#FEE2E2] disabled:opacity-50"
+                  >
+                    Inject system fault (AE8)
+                  </button>
+                </div>
               </div>
             )}
 

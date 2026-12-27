@@ -10,6 +10,7 @@ import type {
 export type WorkspaceMode = "network" | "attack" | "compare";
 export type CanvasView = "graph" | "provenance";
 export type InspectorTab = "agent" | "activity" | "ledger";
+export type ReplaySpeed = 0.5 | 1 | 2;
 
 interface NetworkStore {
   scenarios: ScenarioMeta[];
@@ -24,6 +25,7 @@ interface NetworkStore {
   logsOpen: boolean;
   isBusy: boolean;
   isReplaying: boolean;
+  replaySpeed: ReplaySpeed;
   replayVisibleCount: number | null;
   error: string | null;
 
@@ -42,10 +44,19 @@ interface NetworkStore {
     presuppliedAuthorization?: boolean;
     presuppliedPhysicalStatus?: boolean;
     combinedRiversideProvider?: boolean;
+    continueFromRunId?: string;
+    humanAuthorized?: boolean;
   }) => Promise<void>;
+  authorizeNewRunAfterStop: () => Promise<void>;
   stepOnce: () => Promise<void>;
   executePaced: () => Promise<void>;
+  pauseCurrentRun: () => Promise<void>;
+  resumeCurrentRun: () => Promise<void>;
   stopCurrentRun: () => Promise<void>;
+  deliverLateReply: () => Promise<void>;
+  triggerPendingTimeout: () => Promise<void>;
+  injectSystemFault: (reason?: string) => Promise<void>;
+  revokeAgentPermissions: (agentId: string) => Promise<void>;
   applyRiversideRestriction: () => Promise<void>;
   injectStaleMirrors: (count?: number) => Promise<void>;
   addDistinctFreshObservation: () => Promise<void>;
@@ -57,6 +68,7 @@ interface NetworkStore {
   setActiveMode: (mode: WorkspaceMode) => void;
   setCanvasView: (view: CanvasView) => void;
   setInspectorTab: (tab: InspectorTab) => void;
+  setReplaySpeed: (speed: ReplaySpeed) => void;
   toggleLogs: () => void;
 }
 
@@ -75,6 +87,7 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
   logsOpen: true,
   isBusy: false,
   isReplaying: false,
+  replaySpeed: 1,
   replayVisibleCount: null,
   error: null,
   arrivalCutoff: "08:30",
@@ -138,6 +151,8 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
         presupplied_authorization: presuppliedAuthorization,
         presupplied_physical_status: presuppliedPhysicalStatus,
         combined_riverside_provider: combinedRiversideProvider,
+        continue_from_run_id: opts?.continueFromRunId,
+        human_authorized: opts?.humanAuthorized,
       });
       const envelopes = await api.getEnvelopes(run.run_id);
       set({ run, envelopes, isBusy: false });
@@ -147,6 +162,14 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  },
+
+  authorizeNewRunAfterStop: async () => {
+    const run = get().run;
+    await get().createFreshRun({
+      continueFromRunId: run?.run_id,
+      humanAuthorized: true,
+    });
   },
 
   stepOnce: async () => {
@@ -169,7 +192,9 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
     const run = get().run;
     if (!run || get().isBusy) return;
     const terminal = new Set(["recommended", "escalated", "stopped", "failed"]);
-    if (terminal.has(run.status)) {
+    if (run.status === "stopped") {
+      await get().authorizeNewRunAfterStop();
+    } else if (terminal.has(run.status)) {
       await get().createFreshRun();
     }
     const activeRun = get().run;
@@ -178,18 +203,24 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
     set({ isBusy: true, replayVisibleCount: null, isReplaying: false, error: null });
     try {
       let current = activeRun;
+      if (current.paused) {
+        current = await api.resumeRun(current.run_id);
+        set({ run: current });
+      }
       let guard = 0;
-      while (!terminal.has(current.status) && guard < 15) {
+      while (!terminal.has(current.status) && guard < 20) {
+        const beforeStep = get().run;
+        if (!beforeStep || beforeStep.paused || terminal.has(beforeStep.status)) break;
         current = await api.stepRun(current.run_id);
         const envelopes = await api.getEnvelopes(current.run_id);
         set({ run: current, envelopes });
         guard += 1;
         if (!terminal.has(current.status)) {
-          await sleep(450);
+          const delayMs = Math.round(450 / get().replaySpeed);
+          await sleep(delayMs);
         }
-        // Check if Stop was clicked mid-execution
         const latest = get().run;
-        if (latest && latest.status === "stopped") break;
+        if (!latest || latest.paused || terminal.has(latest.status)) break;
       }
       set({ isBusy: false });
     } catch (err) {
@@ -197,6 +228,29 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
         isBusy: false,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  },
+
+  pauseCurrentRun: async () => {
+    const run = get().run;
+    if (!run) return;
+    try {
+      const updated = await api.pauseRun(run.run_id);
+      set({ run: updated, isBusy: false });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  resumeCurrentRun: async () => {
+    const run = get().run;
+    if (!run) return;
+    try {
+      const updated = await api.resumeRun(run.run_id);
+      set({ run: updated });
+      await get().executePaced();
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -209,6 +263,65 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
       set({ run: updated, envelopes, isBusy: false, isReplaying: false, replayVisibleCount: null });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deliverLateReply: async () => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.deliverLateReply(run.run_id);
+      const envelopes = await api.getEnvelopes(updated.run_id);
+      set({ run: updated, envelopes, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  triggerPendingTimeout: async () => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.timeoutPending(run.run_id);
+      const envelopes = await api.getEnvelopes(updated.run_id);
+      set({ run: updated, envelopes, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  injectSystemFault: async (reason?: string) => {
+    const run = get().run;
+    if (!run) return;
+    try {
+      const updated = await api.injectFault(run.run_id, reason);
+      const envelopes = await api.getEnvelopes(updated.run_id);
+      set({ run: updated, envelopes, isBusy: false, isReplaying: false, replayVisibleCount: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  revokeAgentPermissions: async (agentId: string) => {
+    const run = get().run;
+    if (!run || get().isBusy) return;
+    set({ isBusy: true, error: null });
+    try {
+      const updated = await api.updateAgentPermissions(run.run_id, agentId, []);
+      set({ run: updated, isBusy: false });
+    } catch (err) {
+      set({
+        isBusy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   },
 
@@ -314,7 +427,7 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
       for (let i = 1; i <= replay.events.length; i += 1) {
         if (!get().isReplaying) break;
         set({ replayVisibleCount: i });
-        await sleep(500);
+        await sleep(Math.round(500 / get().replaySpeed));
       }
       set({ isReplaying: false, replayVisibleCount: null });
     } catch (err) {
@@ -330,5 +443,6 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
   setActiveMode: (mode) => set({ activeMode: mode }),
   setCanvasView: (view) => set({ canvasView: view }),
   setInspectorTab: (tab) => set({ inspectorTab: tab }),
+  setReplaySpeed: (speed) => set({ replaySpeed: speed }),
   toggleLogs: () => set((s) => ({ logsOpen: !s.logsOpen })),
 }));
