@@ -83,6 +83,59 @@ export function CivitasVerificationView() {
   const [ranking, setRanking] = useState<CandidateRankingResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [proofReport, setProofReport] = useState<{
+    run_id: string;
+    mode: string;
+    isolated_workspace_id: string;
+    ordinary_workspace_id: string;
+    ordinary_workspace_unchanged: boolean;
+    adversaries_isolated_from_cooperating: boolean;
+    overall_outcome: string;
+    execution_mode_label: string;
+    cases: Array<{
+      case_id: string;
+      title: string;
+      attempted_action: string;
+      outcome: string;
+      recovery: string;
+      checks: Array<{ name: string; passed: boolean; detail: string }>;
+      standing_changes: Array<{
+        handle: string;
+        group: string;
+        before_standing: number;
+        after_standing: number;
+        delta: number;
+      }>;
+    }>;
+  } | null>(null);
+
+  const handleRunMissionAttackProof = async (
+    mode: "impersonation" | "fabricated_praise" | "bad_work" | "all_together",
+  ) => {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const resp = await fetch("/api/civitas/missions/attack-proof/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, ordinary_workspace_id: activeWorkspaceId }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || `Attack proof failed (${resp.status})`);
+      }
+      const data = await resp.json();
+      setProofReport(data);
+      setMsg(
+        `Isolated Mission Attack Proof (${mode}): ${String(data.overall_outcome).toUpperCase()} — ordinary workspace unchanged: ${data.ordinary_workspace_unchanged ? "YES" : "NO"}.`,
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [err, setErr] = useState<string | null>(null);
 
   // Assignment form state
@@ -815,9 +868,132 @@ export function CivitasVerificationView() {
         )}
 
         {subTab === "attack_lab" && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {(snapshot?.attack_cases ?? []).map((c) => {
-              const r = c.last_result;
+          <div className="space-y-4">
+            {/* Isolated Mission Attack Proof Suite (Issue #27) */}
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xs font-semibold text-[#111827]">
+                    Isolated Mission Attack Proof Suite (Ordinary Rules · 0–100 Standing)
+                  </h2>
+                  <p className="text-[11px] text-[#6B7280]">
+                    Runs in an isolated fictional workspace keeping adversaries separate from the 3 cooperating agents. Ordinary workspace remains unchanged.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRunMissionAttackProof("impersonation")}
+                    className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-[#F4F4F5] disabled:opacity-50"
+                  >
+                    Run Impersonation
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRunMissionAttackProof("fabricated_praise")}
+                    className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-[#F4F4F5] disabled:opacity-50"
+                  >
+                    Run 5 Aliases + Replay
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRunMissionAttackProof("bad_work")}
+                    className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-[#F4F4F5] disabled:opacity-50"
+                  >
+                    Run Bad Work + Recovery
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRunMissionAttackProof("all_together")}
+                    className="rounded-md bg-[#111827] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1F2937] disabled:opacity-50"
+                  >
+                    Run All 3 Together
+                  </button>
+                </div>
+              </div>
+
+              {proofReport && (
+                <div className="mt-3 space-y-3 border-t border-[#F4F4F5] pt-3">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                        proofReport.overall_outcome === "defended"
+                          ? "bg-[#ECFDF5] text-[#047857]"
+                          : "bg-[#FEF2F2] text-[#B91C1C]"
+                      }`}
+                    >
+                      {proofReport.overall_outcome.toUpperCase()}
+                    </span>
+                    <span className="rounded-full border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-0.5 text-[#3F3F46]">
+                      {proofReport.execution_mode_label}
+                    </span>
+                    <span className="font-mono text-[#52525B]">
+                      isolated={proofReport.isolated_workspace_id}
+                    </span>
+                    <span className="text-[#047857]">
+                      ordinary_workspace_unchanged={String(proofReport.ordinary_workspace_unchanged)}
+                    </span>
+                    <span className="text-[#047857]">
+                      adversaries_isolated={String(proofReport.adversaries_isolated_from_cooperating)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                    {proofReport.cases.map((pc) => (
+                      <div
+                        key={pc.case_id}
+                        className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#111827]">{pc.title}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              pc.outcome === "defended"
+                                ? "bg-[#ECFDF5] text-[#047857]"
+                                : "bg-[#FEF2F2] text-[#B91C1C]"
+                            }`}
+                          >
+                            {pc.outcome.toUpperCase()}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[#52525B]">{pc.attempted_action}</p>
+                        <ul className="mt-2 space-y-1">
+                          {pc.checks.map((chk) => (
+                            <li key={chk.name} className="flex items-start gap-1.5">
+                              <span className={chk.passed ? "text-[#047857]" : "text-[#B91C1C]"}>
+                                {chk.passed ? "✓" : "✗"}
+                              </span>
+                              <span className="text-[#27272A]">{chk.detail}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="mt-2 text-[#047857]">
+                          <strong>Recovery:</strong> {pc.recovery}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {pc.standing_changes.map((sc) => (
+                            <span
+                              key={sc.handle}
+                              className="rounded border border-[#E4E4E7] bg-white px-1.5 py-0.5 font-mono text-[10px]"
+                            >
+                              @{sc.handle}: {sc.before_standing}→{sc.after_standing} ({sc.delta >= 0 ? `+${sc.delta}` : sc.delta})
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {(snapshot?.attack_cases ?? []).map((c) => {
+                const r = c.last_result;
               return (
                 <div
                   key={c.case_id}
@@ -921,6 +1097,7 @@ export function CivitasVerificationView() {
                 </div>
               );
             })}
+            </div>
           </div>
         )}
       </div>

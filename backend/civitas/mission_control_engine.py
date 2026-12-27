@@ -919,23 +919,24 @@ class MissionControlEngine:
             )
 
         elif kind == "stop":
-            self._mengine.stop_mission(mission_id)
-            meta.paused = False
-            meta.stopped_at = now
-            meta.reputation_frozen = True
-            meta.credit_frozen = True
-            meta.updated_at = now
-            self._store.save_metadata(meta)
-            mission = self._mstore.get_mission(mission_id) or mission
-            self._append_control_event(
-                mission,
-                event_type="intervention_stopped",
-                actor=req.actor,
-                summary=f"Mission stopped. Pending work cancelled; reputation & credits frozen. {reason}",
-                card_kind="intervention",
-                payload={"reputation_frozen": True, "credit_frozen": True},
-            )
-            self._build_artifact_snapshot(self._require_detail(mission_id), meta, reason="Stopped snapshot")
+            with self._mengine._lock:
+                self._mengine.stop_mission(mission_id)
+                meta.paused = False
+                meta.stopped_at = now
+                meta.reputation_frozen = True
+                meta.credit_frozen = True
+                meta.updated_at = now
+                self._store.save_metadata(meta)
+                mission = self._mstore.get_mission(mission_id) or mission
+                self._append_control_event(
+                    mission,
+                    event_type="intervention_stopped",
+                    actor=req.actor,
+                    summary=f"Mission stopped. Pending work cancelled; unused reservations released; reputation & credits frozen. {reason}",
+                    card_kind="intervention",
+                    payload={"reputation_frozen": True, "credit_frozen": True, "budget_reserved": mission.budget_reserved},
+                )
+                self._build_artifact_snapshot(self._require_detail(mission_id), meta, reason="Stopped snapshot")
 
         elif kind == "revoke_agent":
             target_agent = req.target_id
@@ -976,6 +977,10 @@ class MissionControlEngine:
             revoked = set(meta.revoked_agent_ids)
             if req.replacement_agent_id:
                 repl = self._civitas.get_agent(req.replacement_agent_id)
+                if repl.agent_id in revoked:
+                    raise CivitasConflictError(
+                        f"Replacement agent '{repl.handle}' is revoked and ineligible for replacement."
+                    )
             else:
                 candidates = self._civitas.search_agents(workspace_id=mission.workspace_id, availability="available")
                 repl = next(

@@ -1849,6 +1849,8 @@ class CivitasMissionEngine:
                     return self.get_mission_detail(mission_id)
             if mission.status == "stopped":
                 raise CivitasConflictError("Stopped mission cannot be revived without starting a new mission or explicit recovery.")
+            if mission.status == "paused":
+                return self.get_mission_detail(mission_id)
             if mission.requires_mode_switch_confirmation:
                 raise CivitasError(
                     "Model interpretation failed. Explicitly choose to switch to keyless mode or retry with a configured model before launching."
@@ -2360,7 +2362,7 @@ class CivitasMissionEngine:
 
     def _execute_mission_loop(self, mission_id: str) -> MissionDetail:
         mission = self._require_mission(mission_id)
-        if mission.status == "stopped":
+        if mission.status in ("stopped", "paused"):
             return self.get_mission_detail(mission_id)
 
         self._enforce_specialist_expiries(mission_id)
@@ -2370,7 +2372,7 @@ class CivitasMissionEngine:
 
         while cycles_used < max_cycles:
             mission = self._require_mission(mission_id)
-            if mission.status == "stopped":
+            if mission.status in ("stopped", "paused"):
                 return self.get_mission_detail(mission_id)
 
             active_assignments = [
@@ -3008,13 +3010,49 @@ class CivitasMissionEngine:
         req: SubmitAssignmentWorkRequest,
     ) -> dict[str, Any]:
         """Authenticated submission acceptance path shared by ordinary missions and controlled exercises."""
-        mission = self._require_mission(mission_id)
-        asg = self._store.get_assignment(assignment_id)
-        if asg is None or asg.mission_id != mission_id:
-            raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            asg = self._store.get_assignment(assignment_id)
+            if asg is None or asg.mission_id != mission_id:
+                raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
 
-        envelope = SignedSubmissionEnvelope.model_validate(req.envelope)
-        payload = envelope.payload or {}
+            envelope = SignedSubmissionEnvelope.model_validate(req.envelope)
+            payload = envelope.payload or {}
+
+            # 0. Stop gate: serialized with Stop; late work is audit-only
+            if mission.status == "stopped":
+                self._emit_event(
+                    mission_id,
+                    "submission.late_blocked",
+                    envelope.claimed_handle,
+                    f"Blocked late submission for '{asg.title}' after mission Stop (audit-only; no output, charge, specialist usage, trust change, or restart).",
+                    {
+                        "assignment_id": assignment_id,
+                        "message_id": envelope.message_id,
+                        "audit_only": True,
+                        "reason": "mission_stopped",
+                        "controlled_fault": req.controlled_fault,
+                    },
+                )
+                return {
+                    "accepted": False,
+                    "code": "mission_stopped",
+                    "audit_only": True,
+                    "reason": "Mission is stopped; late work is audit-only with no new output, charge, specialist usage, trust change, or implicit restart.",
+                }
+
+            return self._submit_assignment_work_locked(mission, asg, req, envelope, payload)
+
+    def _submit_assignment_work_locked(
+        self,
+        mission: MissionRecord,
+        asg: AssignmentRecord,
+        req: SubmitAssignmentWorkRequest,
+        envelope: SignedSubmissionEnvelope,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        mission_id = mission.mission_id
+        assignment_id = asg.assignment_id
 
         # 1. Binding check: sender, mission, assignment, plan, result
         if payload.get("mission_id") != mission_id or payload.get("assignment_id") != assignment_id:
@@ -3266,10 +3304,41 @@ class CivitasMissionEngine:
     ) -> dict[str, Any]:
         """Independent review gate: enforces owner independence, verifies claims against data/routes/citations,
         withholds false claims, and records capability history."""
-        mission = self._require_mission(mission_id)
-        asg = self._store.get_assignment(assignment_id)
-        if asg is None or asg.mission_id != mission_id:
-            raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            asg = self._store.get_assignment(assignment_id)
+            if asg is None or asg.mission_id != mission_id:
+                raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+            if mission.status == "stopped":
+                self._emit_event(
+                    mission_id,
+                    "review.late_blocked",
+                    req.reviewer_agent_id,
+                    f"Blocked late review settlement for '{asg.title}' after mission Stop (audit-only; no trust change or settlement).",
+                    {
+                        "assignment_id": assignment_id,
+                        "reviewer_agent_id": req.reviewer_agent_id,
+                        "audit_only": True,
+                        "reason": "mission_stopped",
+                        "controlled_fault": req.controlled_fault,
+                    },
+                )
+                return {
+                    "accepted": False,
+                    "code": "mission_stopped",
+                    "audit_only": True,
+                    "reason": "Mission is stopped; late review settlement is audit-only with no trust change or output.",
+                }
+            return self._review_assignment_locked(mission, asg, req)
+
+    def _review_assignment_locked(
+        self,
+        mission: MissionRecord,
+        asg: AssignmentRecord,
+        req: ReviewAssignmentRequest,
+    ) -> dict[str, Any]:
+        mission_id = mission.mission_id
+        assignment_id = asg.assignment_id
         if not asg.assigned_agent_id or not asg.submission_verified:
             raise CivitasConflictError("Assignment has no authenticated submission to review.")
 

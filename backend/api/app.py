@@ -9,6 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.ai.adapter import get_ai_runtime_status
+from backend.civitas.attack_proof_suite import (
+    AttackProofSuiteReport,
+    AttackProofSuiteRequest,
+    run_attack_proof_suite,
+)
 from backend.civitas.mission_control_engine import MissionControlEngine
 from backend.civitas.mission_control_router import create_mission_control_router
 from backend.civitas.mission_control_store import MissionControlStore
@@ -786,6 +791,18 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except CivitasConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/attack-proof/run", response_model=AttackProofSuiteReport)
+    def run_mission_attack_proof(
+        req: AttackProofSuiteRequest | None = None,
+    ) -> AttackProofSuiteReport:
+        body = req or AttackProofSuiteRequest()
+        try:
+            return run_attack_proof_suite(civitas, missions, body)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except CivitasError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
