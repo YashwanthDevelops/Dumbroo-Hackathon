@@ -57,6 +57,9 @@ from backend.civitas.runtime_models import (
     QueueSnapshot,
 )
 from backend.civitas.store import CivitasStore
+from backend.civitas.verification_engine import CivitasVerificationEngine
+from backend.civitas.verification_router import create_verification_router
+from backend.civitas.verification_store import CivitasVerificationStore
 from backend.civitas.studio_models import (
     AgentExpertiseView,
     AgentKnowledgeExport,
@@ -197,6 +200,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
     studio = CivitasStudioService(civitas=civitas, studio_store=studio_store)
     mission_store = CivitasMissionStore(db_path=resolved_db)
     missions = CivitasMissionEngine(civitas=civitas, mission_store=mission_store)
+    verification_store = CivitasVerificationStore(db_path=resolved_db)
+    verification = CivitasVerificationEngine(civitas=civitas, store=verification_store)
+    app.include_router(create_verification_router(verification))
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -919,7 +925,6 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
-    # Controlled Comparison Workbench endpoints (R26, R27 — 6 x 8 = 48)
     # ------------------------------------------------------------------
     @app.get("/api/comparison", response_model=ComparisonReport)
     def get_comparison() -> ComparisonReport:
