@@ -15,6 +15,7 @@ export type WorkspaceMode =
   | "studio"
   | "playground"
   | "verification"
+  | "workbench"
   | "network"
   | "attack"
   | "compare"

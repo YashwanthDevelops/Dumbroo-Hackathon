@@ -89,6 +89,8 @@ from backend.civitas.studio_models import (
 from backend.civitas.studio_service import CivitasStudioService
 from backend.civitas.studio_store import CivitasStudioStore
 from backend.civitas.tools import list_playground_tools
+from backend.civitas.workbench_router import create_workbench_router
+from backend.civitas.workbench_store import WorkbenchStore
 from backend.domain.attacks import (
     AttackCaseSnapshot,
     AttackExecutionResult,
@@ -203,6 +205,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     verification_store = CivitasVerificationStore(db_path=resolved_db)
     verification = CivitasVerificationEngine(civitas=civitas, store=verification_store)
     app.include_router(create_verification_router(verification))
+    workbench_store = WorkbenchStore(db_path=resolved_db)
+    app.include_router(create_workbench_router(workbench_store))
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

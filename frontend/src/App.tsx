@@ -13,6 +13,7 @@ import { CivitasPlaygroundView } from "./components/CivitasPlaygroundView";
 import { CivitasDiagnosticsView } from "./components/CivitasDiagnosticsView";
 import { CivitasMissionsView } from "./components/CivitasMissionsView";
 import { CivitasVerificationView } from "./components/CivitasVerificationView";
+import { CivitasWorkbenchView } from "./components/CivitasWorkbenchView";
 import { useNetworkStore } from "./store/useNetworkStore";
 import { useCivitasStore } from "./store/useCivitasStore";
 
@@ -49,6 +50,8 @@ export function App() {
         <CivitasPlaygroundView />
       ) : activeMode === "verification" ? (
         <CivitasVerificationView />
+      ) : activeMode === "workbench" ? (
+        <CivitasWorkbenchView />
       ) : activeMode === "diagnostics" ? (
         <CivitasDiagnosticsView />
       ) : activeMode === "network" ? (
