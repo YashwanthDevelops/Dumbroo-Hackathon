@@ -18,6 +18,12 @@ MissionStatus = Literal[
 
 MissionInputMode = Literal["chat", "structured"]
 
+ExecutionMode = Literal["keyless", "model"]
+
+InterpretationMode = Literal["keyless_deterministic", "model_backed", "model_failed"]
+
+GapKind = Literal["unavailable_expertise", "forbidden_tool"]
+
 AssignmentStatus = Literal[
     "pending",
     "assigned",
@@ -181,6 +187,7 @@ class SpecialistProposal(BaseModel):
     mission_id: str
     assignment_id: str
     status: ProposalStatus = "pending"
+    gap_kind: GapKind = "unavailable_expertise"
     gap_description: str
     role: str
     display_name: str
@@ -268,6 +275,12 @@ class MissionRecord(BaseModel):
     created_by: str = "coordinator-human"
     branch_of_mission_id: str | None = None
     excluded_agent_ids: list[str] = Field(default_factory=list)
+    execution_mode: ExecutionMode = "keyless"
+    interpretation_mode: InterpretationMode = "keyless_deterministic"
+    interpretation_provider: str | None = None
+    interpretation_model: str | None = None
+    interpretation_error: str | None = None
+    requires_mode_switch_confirmation: bool = False
     created_at: str
     updated_at: str
 
@@ -303,6 +316,16 @@ class CreateMissionRequest(BaseModel):
     auto_launch: bool = False
     created_by: str = "coordinator-human"
     idempotency_key: str | None = None
+    execution_mode: ExecutionMode = "keyless"
+    provider: str | None = None
+    model: str | None = None
+
+
+class SwitchMissionModeRequest(BaseModel):
+    execution_mode: ExecutionMode = "keyless"
+    provider: str | None = None
+    model: str | None = None
+    auto_launch: bool = False
 
 
 class BranchMissionRequest(BaseModel):

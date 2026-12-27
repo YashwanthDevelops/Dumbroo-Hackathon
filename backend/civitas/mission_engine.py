@@ -32,10 +32,12 @@ from backend.civitas.mission_models import (
     ProposalDecisionRequest,
     RefuseAssignmentRequest,
     SpecialistProposal,
+    SwitchMissionModeRequest,
     TemporarySpecialistMeta,
     UpdatePlanPreviewRequest,
 )
 from backend.civitas.mission_store import CivitasMissionStore
+from backend.civitas.providers import ProviderError, call_provider_json
 from backend.civitas.models import (
     APPROVED_COLLECTION_IDS,
     APPROVED_TOOL_IDS,
@@ -623,6 +625,85 @@ class CivitasMissionEngine:
             last_event_seq=last_event_seq,
         )
 
+    def _interpret_goal_with_model(
+        self,
+        objective: str,
+        constraints: MissionConstraints,
+        attachments: list[MissionAttachmentInput | MissionAttachment],
+        provider: str | None,
+        model: str | None,
+    ) -> tuple[list[dict[str, Any]], str, str]:
+        """Interpret a natural-language goal using a configured live model provider,
+        then validate proposed actions against actual grants and limits.
+        """
+        chosen_provider = (provider or "ollama").strip()
+        attachment_summary = ", ".join(a.filename for a in attachments) or "none"
+        system_prompt = (
+            "You are the Civitas Mission Coordinator. Interpret the user's goal into a JSON object "
+            "with keys: 'time_scope' (string or null) and 'tasks' (list of objects with keys: "
+            "task_key, title, description, kind [coordinate|analyze|research|route|verify|synthesize], "
+            "required_tools [list of tool ids], required_skills [list], required_collections [list], "
+            "depends_on [list of task_keys], scope_tag, estimated_cost [int]). "
+            f"Approved tools: {sorted(APPROVED_TOOL_IDS)}. "
+            "Return valid JSON only."
+        )
+        user_prompt = (
+            f"Objective: {objective}\n"
+            f"Attachments: {attachment_summary}\n"
+            f"Constraints: budget_limit={constraints.budget_limit}, "
+            f"max_participants={constraints.max_participants}, "
+            f"time_scope={constraints.time_scope or 'unspecified'}, "
+            f"deadline={constraints.deadline or 'unspecified'}"
+        )
+        result = call_provider_json(
+            provider=chosen_provider,  # type: ignore[arg-type]
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            timeout_seconds=30.0,
+        )
+        parsed = result.parsed
+        raw_tasks = parsed.get("tasks")
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            raise ProviderError(
+                "malformed_output",
+                "Model interpretation returned no valid 'tasks' array.",
+                actual_model=result.actual_model,
+            )
+        # Validate proposed actions against actual grants and limits
+        validated: list[dict[str, Any]] = []
+        valid_kinds = {"coordinate", "analyze", "research", "route", "verify", "synthesize"}
+        for idx, item in enumerate(raw_tasks):
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "analyze")
+            if kind not in valid_kinds:
+                kind = "analyze"
+            validated.append(
+                {
+                    "task_key": str(item.get("task_key") or f"task_{idx + 1}"),
+                    "title": str(item.get("title") or f"Task {idx + 1}"),
+                    "description": str(item.get("description") or objective[:180]),
+                    "kind": kind,
+                    "required_tools": [str(t) for t in (item.get("required_tools") or [])],
+                    "required_skills": [str(s) for s in (item.get("required_skills") or [])],
+                    "required_collections": [
+                        str(c) for c in (item.get("required_collections") or []) if str(c) in APPROVED_COLLECTION_IDS
+                    ],
+                    "depends_on": [str(d) for d in (item.get("depends_on") or [])],
+                    "scope_tag": str(item.get("scope_tag") or (constraints.time_scope or "all").lower()),
+                    "deadline": constraints.deadline,
+                    "estimated_cost": max(1, int(item.get("estimated_cost") or 5)),
+                }
+            )
+        if not validated:
+            raise ProviderError(
+                "malformed_output",
+                "Model interpretation produced no valid task objects.",
+                actual_model=result.actual_model,
+            )
+        return validated, result.provider, result.actual_model
+
     # ------------------------------------------------------------------
     # Mission Creation & Editable Preview
     # ------------------------------------------------------------------
@@ -640,29 +721,58 @@ class CivitasMissionEngine:
         if not constraints.time_scope and inferred_scope:
             constraints.time_scope = inferred_scope
 
-        blueprints = (
-            req.structured_tasks
-            if req.structured_tasks
-            else _default_task_blueprints(req.objective, constraints, req.attachments)  # type: ignore[arg-type]
-        )
-        is_school_continuity = any(
-            "school_plan_compute" in (blueprint.get("required_tools") or []) for blueprint in blueprints
-        )
-        if is_school_continuity and constraints.budget_limit > 150:
-            raise CivitasError("Fictional school continuity missions have a hard cap of 150 fictional credits.")
-        planned_cost = sum(max(0, int(blueprint.get("estimated_cost") or 5)) for blueprint in blueprints)
-        if planned_cost > constraints.budget_limit:
-            raise CivitasError(
-                f"Planned cost {planned_cost} exceeds mission budget limit {constraints.budget_limit}."
+        execution_mode = req.execution_mode
+        interpretation_mode = "keyless_deterministic"
+        interpretation_provider: str | None = "keyless"
+        interpretation_model: str | None = "keyless-deterministic"
+        interpretation_error: str | None = None
+        requires_mode_switch_confirmation = False
+
+        blueprints: list[dict[str, Any]] = []
+        if req.structured_tasks:
+            blueprints = req.structured_tasks
+        elif execution_mode == "model":
+            try:
+                blueprints, actual_provider, actual_model = self._interpret_goal_with_model(
+                    req.objective, constraints, req.attachments, req.provider, req.model
+                )
+                interpretation_mode = "model_backed"
+                interpretation_provider = actual_provider
+                interpretation_model = actual_model
+            except ProviderError as exc:
+                # Surface model failure explicitly; NEVER silently fall back to keyless
+                interpretation_mode = "model_failed"
+                interpretation_provider = (req.provider or "ollama").strip()
+                interpretation_model = exc.actual_model or req.model
+                interpretation_error = f"[{exc.error_code}] {exc.message}"
+                requires_mode_switch_confirmation = True
+        else:
+            blueprints = _default_task_blueprints(req.objective, constraints, req.attachments)  # type: ignore[arg-type]
+
+        if not requires_mode_switch_confirmation:
+            is_school_continuity = any(
+                "school_plan_compute" in (blueprint.get("required_tools") or []) for blueprint in blueprints
             )
+            if is_school_continuity and constraints.budget_limit > 150:
+                raise CivitasError("Fictional school continuity missions have a hard cap of 150 fictional credits.")
+            planned_cost = sum(max(0, int(blueprint.get("estimated_cost") or 5)) for blueprint in blueprints)
+            if planned_cost > constraints.budget_limit:
+                raise CivitasError(
+                    f"Planned cost {planned_cost} exceeds mission budget limit {constraints.budget_limit}."
+                )
 
         ambiguity_flags, clarification_prompt = detect_ambiguity(req.objective, req.attachments)
-        if req.structured_tasks:
-            # Structured requests already declare explicit tasks; don't flag brief phrasing
+        if req.structured_tasks or requires_mode_switch_confirmation:
+            # Structured requests already declare explicit tasks; model failure requires explicit mode choice first
             ambiguity_flags, clarification_prompt = [], None
 
         title = (req.title or "").strip() or (req.objective.strip()[:64] + ("..." if len(req.objective.strip()) > 64 else ""))
-        initial_status = "needs_clarification" if ambiguity_flags else "draft"
+        if requires_mode_switch_confirmation:
+            initial_status = "paused"
+        elif ambiguity_flags:
+            initial_status = "needs_clarification"
+        else:
+            initial_status = "draft"
 
         mission = MissionRecord(
             mission_id=mission_id,
@@ -678,6 +788,12 @@ class CivitasMissionEngine:
             clarification_prompt=clarification_prompt,
             plan_summary="",
             created_by=req.created_by,
+            execution_mode=execution_mode,
+            interpretation_mode=interpretation_mode,  # type: ignore[arg-type]
+            interpretation_provider=interpretation_provider,
+            interpretation_model=interpretation_model,
+            interpretation_error=interpretation_error,
+            requires_mode_switch_confirmation=requires_mode_switch_confirmation,
             created_at=now,
             updated_at=now,
         )
@@ -688,10 +804,21 @@ class CivitasMissionEngine:
         for a in assignments:
             self._store.save_assignment(a)
 
-        plan_summary = (
-            f"Proposed {len(assignments)} assignment(s) under budget limit {constraints.budget_limit} "
-            f"(max {constraints.max_participants} participants, scope: {constraints.time_scope or 'All'})."
-        )
+        if requires_mode_switch_confirmation:
+            plan_summary = (
+                f"Model interpretation failed ({interpretation_provider}): {interpretation_error}. "
+                "Explicitly choose to switch to deterministic keyless mode or retry with a configured model."
+            )
+        else:
+            mode_label = (
+                f"model-backed ({interpretation_provider}/{interpretation_model})"
+                if interpretation_mode == "model_backed"
+                else "deterministic keyless"
+            )
+            plan_summary = (
+                f"Proposed {len(assignments)} assignment(s) via {mode_label} under budget limit {constraints.budget_limit} "
+                f"(max {constraints.max_participants} participants, scope: {constraints.time_scope or 'All'})."
+            )
         snapshot = self._snapshot_plan(1, plan_summary, constraints, assignments, "Initial mission plan")
         mission = mission.model_copy(
             update={
@@ -710,12 +837,37 @@ class CivitasMissionEngine:
             kind="chat",
             metadata={
                 "input_mode": req.input_mode,
+                "execution_mode": execution_mode,
                 "attachment_count": len(attachments),
                 "attachments": [a.filename for a in attachments],
             },
         )
 
-        if ambiguity_flags and clarification_prompt:
+        if requires_mode_switch_confirmation:
+            self._post_message(
+                mission_id,
+                "coordinator",
+                "Mission Coordinator",
+                plan_summary,
+                kind="system",
+                metadata={
+                    "interpretation_mode": interpretation_mode,
+                    "interpretation_error": interpretation_error,
+                    "requires_mode_switch_confirmation": True,
+                },
+            )
+            self._emit_event(
+                mission_id,
+                "mission.model_interpretation_failed",
+                "coordinator",
+                f"Model interpretation failed ({interpretation_provider}); awaiting explicit mode switch choice.",
+                {
+                    "provider": interpretation_provider,
+                    "model": interpretation_model,
+                    "error": interpretation_error,
+                },
+            )
+        elif ambiguity_flags and clarification_prompt:
             self._post_message(
                 mission_id,
                 "coordinator",
@@ -738,14 +890,23 @@ class CivitasMissionEngine:
                 "Mission Coordinator",
                 plan_summary + " Review the editable plan preview and launch when ready.",
                 kind="plan_preview",
-                metadata={"plan_version": 1, "task_count": len(assignments)},
+                metadata={
+                    "plan_version": 1,
+                    "task_count": len(assignments),
+                    "interpretation_mode": interpretation_mode,
+                },
             )
             self._emit_event(
                 mission_id,
                 "mission.created",
                 req.created_by,
-                f"Created mission '{title}' with {len(assignments)} planned assignments.",
-                {"plan_version": 1, "input_mode": req.input_mode},
+                f"Created mission '{title}' with {len(assignments)} planned assignments ({interpretation_mode}).",
+                {
+                    "plan_version": 1,
+                    "input_mode": req.input_mode,
+                    "execution_mode": execution_mode,
+                    "interpretation_mode": interpretation_mode,
+                },
             )
 
         if req.idempotency_key:
@@ -753,9 +914,145 @@ class CivitasMissionEngine:
                 f"create:{req.idempotency_key}", "create_mission", mission_id
             )
 
-        if req.auto_launch and not ambiguity_flags:
+        if req.auto_launch and not ambiguity_flags and not requires_mode_switch_confirmation:
             return self.launch_mission(mission_id)
         return self.get_mission_detail(mission_id)
+
+    def switch_mission_mode(self, mission_id: str, req: SwitchMissionModeRequest) -> MissionDetail:
+        """Explicitly switch a mission's interpretation mode (e.g. after a model failure)."""
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            if mission.status == "stopped":
+                raise CivitasConflictError("Cannot switch mode on a stopped mission.")
+            attachments = self._store.list_attachments(mission_id)
+            now = _utc_now()
+
+            if req.execution_mode == "keyless":
+                blueprints = _default_task_blueprints(mission.objective, mission.constraints, attachments)
+                planned_cost = sum(max(0, int(bp.get("estimated_cost") or 5)) for bp in blueprints)
+                if planned_cost > mission.constraints.budget_limit:
+                    raise CivitasError(
+                        f"Planned cost {planned_cost} exceeds mission budget limit {mission.constraints.budget_limit}."
+                    )
+                existing = [a for a in self._store.list_assignments(mission_id) if a.plan_version == mission.plan_version]
+                if not existing:
+                    assignments = self._build_assignment_records(mission_id, mission.plan_version, blueprints)
+                    for a in assignments:
+                        self._store.save_assignment(a)
+                else:
+                    assignments = existing
+                summary = (
+                    f"Switched explicitly to deterministic keyless mode: {len(assignments)} assignment(s) "
+                    f"under budget limit {mission.constraints.budget_limit} (scope: {mission.constraints.time_scope or 'All'})."
+                )
+                versions = list(mission.plan_versions)
+                versions.append(
+                    self._snapshot_plan(mission.plan_version, summary, mission.constraints, assignments, "Explicit switch to keyless mode")
+                )
+                mission = mission.model_copy(
+                    update={
+                        "execution_mode": "keyless",
+                        "interpretation_mode": "keyless_deterministic",
+                        "interpretation_provider": "keyless",
+                        "interpretation_model": "keyless-deterministic",
+                        "interpretation_error": None,
+                        "requires_mode_switch_confirmation": False,
+                        "status": "draft",
+                        "plan_summary": summary,
+                        "plan_versions": versions,
+                        "updated_at": now,
+                    }
+                )
+                self._store.save_mission(mission)
+                self._post_message(
+                    mission_id,
+                    "coordinator",
+                    "Mission Coordinator",
+                    summary,
+                    kind="plan_preview",
+                    metadata={"interpretation_mode": "keyless_deterministic"},
+                )
+                self._emit_event(
+                    mission_id,
+                    "mission.mode_switched",
+                    "coordinator-human",
+                    "Explicitly switched mission to deterministic keyless mode.",
+                    {"execution_mode": "keyless", "interpretation_mode": "keyless_deterministic"},
+                )
+                if req.auto_launch:
+                    return self.launch_mission(mission_id)
+                return self.get_mission_detail(mission_id)
+
+            # Retry / switch to model mode
+            try:
+                blueprints, actual_provider, actual_model = self._interpret_goal_with_model(
+                    mission.objective, mission.constraints, attachments, req.provider, req.model
+                )
+            except ProviderError as exc:
+                err_msg = f"[{exc.error_code}] {exc.message}"
+                mission = mission.model_copy(
+                    update={
+                        "execution_mode": "model",
+                        "interpretation_mode": "model_failed",
+                        "interpretation_provider": (req.provider or "ollama").strip(),
+                        "interpretation_model": exc.actual_model or req.model,
+                        "interpretation_error": err_msg,
+                        "requires_mode_switch_confirmation": True,
+                        "status": "paused",
+                        "updated_at": now,
+                    }
+                )
+                self._store.save_mission(mission)
+                self._emit_event(
+                    mission_id,
+                    "mission.model_interpretation_failed",
+                    "coordinator",
+                    f"Model retry failed ({mission.interpretation_provider}): {err_msg}",
+                    {"error": err_msg},
+                )
+                return self.get_mission_detail(mission_id)
+
+            planned_cost = sum(max(0, int(bp.get("estimated_cost") or 5)) for bp in blueprints)
+            if planned_cost > mission.constraints.budget_limit:
+                raise CivitasError(
+                    f"Planned cost {planned_cost} exceeds mission budget limit {mission.constraints.budget_limit}."
+                )
+            assignments = self._build_assignment_records(mission_id, mission.plan_version, blueprints)
+            for a in assignments:
+                self._store.save_assignment(a)
+            summary = (
+                f"Interpreted mission via model-backed ({actual_provider}/{actual_model}): "
+                f"{len(assignments)} assignment(s) under budget limit {mission.constraints.budget_limit}."
+            )
+            versions = list(mission.plan_versions)
+            versions.append(
+                self._snapshot_plan(mission.plan_version, summary, mission.constraints, assignments, "Switched to model-backed mode")
+            )
+            mission = mission.model_copy(
+                update={
+                    "execution_mode": "model",
+                    "interpretation_mode": "model_backed",
+                    "interpretation_provider": actual_provider,
+                    "interpretation_model": actual_model,
+                    "interpretation_error": None,
+                    "requires_mode_switch_confirmation": False,
+                    "status": "draft",
+                    "plan_summary": summary,
+                    "plan_versions": versions,
+                    "updated_at": now,
+                }
+            )
+            self._store.save_mission(mission)
+            self._emit_event(
+                mission_id,
+                "mission.mode_switched",
+                "coordinator-human",
+                f"Switched mission to model-backed mode ({actual_provider}/{actual_model}).",
+                {"execution_mode": "model", "provider": actual_provider, "model": actual_model},
+            )
+            if req.auto_launch:
+                return self.launch_mission(mission_id)
+            return self.get_mission_detail(mission_id)
 
     def update_plan_preview(self, mission_id: str, req: UpdatePlanPreviewRequest) -> MissionDetail:
         mission = self._require_mission(mission_id)
@@ -992,17 +1289,24 @@ class CivitasMissionEngine:
 
         limitation_note: str | None = None
         status: str = "pending"
+        gap_kind: str = "unavailable_expertise"
         if unavailable_tools:
+            gap_kind = "forbidden_tool"
             limitation_note = (
-                f"Requested tool(s) unavailable in approved catalog: {', '.join(unavailable_tools)}. "
+                f"Forbidden/unavailable tool(s) outside approved catalog: {', '.join(unavailable_tools)}. "
                 "Civitas cannot invent unapproved capabilities or grant unrestricted authority."
             )
             status = "blocked"
 
         base_handle = normalize_handle(f"tmp-{assignment.task_key[:14]}-{secrets.token_hex(2)}")
         gap = (
-            f"No eligible existing agent has authorized tools ({', '.join(assignment.required_tools) or 'none'}) "
-            f"and availability for '{assignment.title}'."
+            f"Forbidden tool requested ({', '.join(unavailable_tools)}) for '{assignment.title}'; "
+            "policy blocks creating an agent with unapproved tools."
+            if gap_kind == "forbidden_tool"
+            else (
+                f"Unavailable expertise: no eligible existing agent has authorized tools "
+                f"({', '.join(assignment.required_tools) or 'none'}) and availability for '{assignment.title}'."
+            )
         )
         now = _utc_now()
         proposal = SpecialistProposal(
@@ -1010,6 +1314,7 @@ class CivitasMissionEngine:
             mission_id=mission.mission_id,
             assignment_id=assignment.assignment_id,
             status=status,  # type: ignore[arg-type]
+            gap_kind=gap_kind,  # type: ignore[arg-type]
             gap_description=gap,
             role=f"Temporary {assignment.kind.capitalize()} Specialist",
             display_name=f"Temp {assignment.title[:28]}",
@@ -1051,11 +1356,12 @@ class CivitasMissionEngine:
             mission.mission_id,
             "specialist.proposed",
             "coordinator",
-            f"Proposed temporary specialist @{proposal.handle} for '{assignment.title}'.",
+            f"Capability gap ({gap_kind}): proposed temporary specialist @{proposal.handle} for '{assignment.title}'.",
             {
                 "proposal_id": proposal.proposal_id,
                 "assignment_id": assignment.assignment_id,
                 "status": proposal.status,
+                "gap_kind": gap_kind,
                 "unavailable_tools": unavailable_tools,
             },
         )
@@ -1330,6 +1636,10 @@ class CivitasMissionEngine:
                     return self.get_mission_detail(mission_id)
             if mission.status == "stopped":
                 raise CivitasConflictError("Stopped mission cannot be revived without starting a new mission or explicit recovery.")
+            if mission.requires_mode_switch_confirmation:
+                raise CivitasError(
+                    "Model interpretation failed. Explicitly choose to switch to keyless mode or retry with a configured model before launching."
+                )
             if mission.status == "needs_clarification":
                 raise CivitasError("Mission has unresolved ambiguity flags. Clarify the request in chat before launching.")
             current_assignments = [
@@ -1406,15 +1716,20 @@ class CivitasMissionEngine:
         refused = list(dict.fromkeys([*asg.refused_agent_ids, req.agent_id]))
         agent = self._civitas.store.get_agent(req.agent_id)
         handle = agent.handle if agent else req.agent_id
+        exhausted = len(refused) > mission.constraints.max_retries
         now = _utc_now()
         asg = asg.model_copy(
             update={
                 "refused_agent_ids": refused,
-                "refusal_reason": req.reason,
+                "refusal_reason": (
+                    f"Bounded replacement exhausted after {len(refused)} refusal(s): {req.reason}"
+                    if exhausted
+                    else req.reason
+                ),
                 "assigned_agent_id": None,
                 "assigned_handle": None,
                 "assigned_owner": None,
-                "status": "pending" if req.auto_reassign else "refused",
+                "status": "failed" if exhausted else ("pending" if req.auto_reassign else "refused"),
                 "updated_at": now,
             }
         )
@@ -1428,15 +1743,22 @@ class CivitasMissionEngine:
             message_type="assignment_refused",
             assignment_id=assignment_id,
             summary=f"@{handle} refused '{asg.title}': {req.reason}",
-            payload={"reason": req.reason},
+            payload={"reason": req.reason, "exhausted": exhausted},
         )
         self._emit_event(
             mission_id,
-            "assignment.refused",
+            "assignment.replacement_exhausted" if exhausted else "assignment.refused",
             handle,
-            f"@{handle} refused '{asg.title}' ({req.reason}).",
-            {"assignment_id": assignment_id, "auto_reassign": req.auto_reassign},
+            (
+                f"Bounded replacement exhausted for '{asg.title}' after {len(refused)} refusal(s)."
+                if exhausted
+                else f"@{handle} refused '{asg.title}' ({req.reason})."
+            ),
+            {"assignment_id": assignment_id, "auto_reassign": req.auto_reassign, "exhausted": exhausted},
         )
+        if exhausted:
+            self._store.save_mission(mission.model_copy(update={"status": "failed", "updated_at": now}))
+            return self.get_mission_detail(mission_id)
         if req.auto_reassign and mission.status != "stopped":
             return self._execute_mission_loop(mission_id)
         return self.get_mission_detail(mission_id)
@@ -1558,14 +1880,27 @@ class CivitasMissionEngine:
         """Execute one assignment with real local tools, HMAC signing, and verification."""
         now = _utc_now()
         csv_text, rows, docs = _parse_rows_from_attachments(attachments, mission.constraints.time_scope)
-        fictional_input: dict[str, Any] = {
-            "csv_text": csv_text or "campus,month,attendance_pct\nOakridge,September,94\nCedar,September,81\n",
-            "rows": rows if csv_text is not None or rows else [
-                {"campus": "Oakridge", "month": "September", "attendance_pct": 94},
-                {"campus": "Cedar", "month": "September", "attendance_pct": 81},
-            ],
-            "documents": docs,
-        }
+        has_supplied_tabular = any(
+            a.filename.lower().endswith((".csv", ".json"))
+            or a.content_type in ("text/csv", "application/json")
+            for a in attachments
+        )
+        if has_supplied_tabular:
+            # Never substitute built-in sample rows when the user supplied data
+            fictional_input: dict[str, Any] = {
+                "csv_text": csv_text or "",
+                "rows": rows,
+                "documents": docs,
+            }
+        else:
+            fictional_input = {
+                "csv_text": "campus,month,attendance_pct\nOakridge,September,94\nCedar,September,81\n",
+                "rows": [
+                    {"campus": "Oakridge", "month": "September", "attendance_pct": 94},
+                    {"campus": "Cedar", "month": "September", "attendance_pct": 81},
+                ],
+                "documents": docs,
+            }
         for attachment in attachments:
             if attachment.filename.lower().endswith(".json"):
                 try:
@@ -1588,14 +1923,17 @@ class CivitasMissionEngine:
                 continue
 
             if tool_id == "csv_inspect":
+                if (
+                    not has_supplied_tabular
+                    and mission.constraints.time_scope
+                    and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}
+                ):
+                    raise ValueError("Attach data for this scope. Built-in attendance covers September only.")
                 res = execute_local_tool("csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols)
                 row_count = res.get("row_count", 0)
-                if (csv_text is None and not rows and mission.constraints.time_scope
-                        and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}):
-                    raise ValueError("Attach data for this scope. Built-in attendance covers September only.")
                 if not row_count:
                     raise ValueError("No CSV rows match the requested scope.")
-                if csv_text is None and not rows:
+                if not has_supplied_tabular:
                     summary_parts.append("Using built-in fictional September attendance data")
                 summary_parts.append(f"csv_inspect profiled {row_count} row(s) (scope: {mission.constraints.time_scope or 'All'})")
                 tool_results[tool_id] = res
@@ -1709,6 +2047,20 @@ class CivitasMissionEngine:
                 for task in inputs:
                     profile = (task.output_data or {}).get("csv_inspect")
                     if profile is None:
+                        continue
+                    if profile.get("row_count", 0) == 0 and profile.get("abstention"):
+                        recomputed = execute_local_tool(
+                            "csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols
+                        )
+                        no_rows = (
+                            recomputed.get("row_count", 0) == 0
+                            or (
+                                not has_supplied_tabular
+                                and mission.constraints.time_scope
+                                and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}
+                            )
+                        )
+                        verified = verified and bool(no_rows) and not profile.get("numeric_stats")
                         continue
                     stats = profile.get("numeric_stats", {})
                     if "attendance_pct" in stats:
@@ -1886,6 +2238,24 @@ class CivitasMissionEngine:
                     summary=f"Dispatched '{asg.title}' (v{asg.plan_version})",
                     payload={"required_tools": asg.required_tools, "scope_tag": asg.scope_tag},
                 )
+                for dep_key in asg.depends_on:
+                    upstream = all_completed_by_key.get(dep_key)
+                    if upstream is not None and upstream.assigned_agent_id and upstream.assigned_handle:
+                        self._send_inbox(
+                            mission_id,
+                            to_agent_id=agent.agent_id,
+                            to_handle=agent.handle,
+                            from_agent_id=upstream.assigned_agent_id,
+                            from_handle=upstream.assigned_handle,
+                            message_type="review_requested" if asg.kind == "verify" else "work_submitted",
+                            assignment_id=asg.assignment_id,
+                            summary=f"Handoff from @{upstream.assigned_handle} ({upstream.task_key}): {upstream.output_summary or 'completed'}",
+                            payload={
+                                "upstream_assignment_id": upstream.assignment_id,
+                                "upstream_task_key": upstream.task_key,
+                                "submission_message_id": upstream.submission_message_id,
+                            },
+                        )
                 self._emit_event(
                     mission_id,
                     "assignment.dispatched",
@@ -1918,8 +2288,26 @@ class CivitasMissionEngine:
                         orig_asg, agent = futures[fut]
                         try:
                             done_asg = fut.result()
-                            if self._require_mission(mission_id).status == "stopped":
+                            latest_mission = self._require_mission(mission_id)
+                            if latest_mission.status == "stopped":
                                 return self.get_mission_detail(mission_id)
+                            latest_asg = self._store.get_assignment(done_asg.assignment_id)
+                            if (
+                                done_asg.plan_version < latest_mission.plan_version
+                                or (latest_asg is not None and latest_asg.status == "invalidated")
+                            ):
+                                self._emit_event(
+                                    mission_id,
+                                    "assignment.obsolete_reply_ignored",
+                                    agent.handle,
+                                    f"Ignored obsolete reply from @{agent.handle} for '{done_asg.title}' (plan v{done_asg.plan_version} superseded by v{latest_mission.plan_version}).",
+                                    {
+                                        "assignment_id": done_asg.assignment_id,
+                                        "reply_plan_version": done_asg.plan_version,
+                                        "current_plan_version": latest_mission.plan_version,
+                                    },
+                                )
+                                continue
                             self._store.save_assignment(done_asg)
                             self._send_inbox(
                                 mission_id,
@@ -2206,6 +2594,7 @@ class CivitasMissionEngine:
                 "plan_summary": summary,
                 "plan_versions": versions,
                 "status": "running" if execute_immediately else "draft",
+                "cycles_used": 0,
                 "updated_at": now,
             }
         )

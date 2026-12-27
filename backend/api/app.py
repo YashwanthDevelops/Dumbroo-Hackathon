@@ -16,6 +16,7 @@ from backend.civitas.mission_engine import CivitasMissionEngine
 from backend.civitas.mission_models import (
     CreateMissionRequest,
     FollowUpRequest,
+    SwitchMissionModeRequest,
     MissionDetail,
     MissionRecord,
     PromoteSpecialistRequest,
@@ -599,6 +600,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
     ) -> MissionDetail:
         try:
             return missions.update_plan_preview(mission_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/switch-mode", response_model=MissionDetail)
+    def switch_mission_mode(mission_id: str, req: SwitchMissionModeRequest) -> MissionDetail:
+        try:
+            return missions.switch_mission_mode(mission_id, req)
         except CivitasNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except CivitasConflictError as exc:

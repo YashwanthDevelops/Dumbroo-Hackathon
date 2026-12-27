@@ -247,6 +247,31 @@ class CivitasMissionStore:
             self._conn.execute(
                 "ALTER TABLE civitas_missions ADD COLUMN excluded_agent_ids_json TEXT NOT NULL DEFAULT '[]'"
             )
+        if "execution_mode" not in columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_missions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'keyless'"
+            )
+        if "interpretation_mode" not in columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_missions ADD COLUMN interpretation_mode TEXT NOT NULL DEFAULT 'keyless_deterministic'"
+            )
+        if "interpretation_provider" not in columns:
+            self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN interpretation_provider TEXT")
+        if "interpretation_model" not in columns:
+            self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN interpretation_model TEXT")
+        if "interpretation_error" not in columns:
+            self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN interpretation_error TEXT")
+        if "requires_mode_switch_confirmation" not in columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_missions ADD COLUMN requires_mode_switch_confirmation INTEGER NOT NULL DEFAULT 0"
+            )
+        prop_columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(civitas_mission_proposals)")
+        }
+        if "gap_kind" not in prop_columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_mission_proposals ADD COLUMN gap_kind TEXT NOT NULL DEFAULT 'unavailable_expertise'"
+            )
         self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -278,6 +303,12 @@ class CivitasMissionStore:
             created_by=row["created_by"],
             branch_of_mission_id=row["branch_of_mission_id"],
             excluded_agent_ids=json.loads(row["excluded_agent_ids_json"] or "[]"),
+            execution_mode=row["execution_mode"] or "keyless",
+            interpretation_mode=row["interpretation_mode"] or "keyless_deterministic",
+            interpretation_provider=row["interpretation_provider"],
+            interpretation_model=row["interpretation_model"],
+            interpretation_error=row["interpretation_error"],
+            requires_mode_switch_confirmation=bool(row["requires_mode_switch_confirmation"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -291,9 +322,12 @@ class CivitasMissionStore:
                 plan_version, constraints_json, budget_used, ambiguity_flags_json,
                 clarification_prompt, plan_summary, plan_versions_json, final_synthesis,
                 last_checkpoint_seq, recovery_needed, cycles_used, created_by,
-                branch_of_mission_id, excluded_agent_ids_json, created_at, updated_at
+                branch_of_mission_id, excluded_agent_ids_json,
+                execution_mode, interpretation_mode, interpretation_provider,
+                interpretation_model, interpretation_error, requires_mode_switch_confirmation,
+                created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(mission_id) DO UPDATE SET
                 title = excluded.title,
                 objective = excluded.objective,
@@ -311,6 +345,12 @@ class CivitasMissionStore:
                 cycles_used = excluded.cycles_used,
                 branch_of_mission_id = excluded.branch_of_mission_id,
                 excluded_agent_ids_json = excluded.excluded_agent_ids_json,
+                execution_mode = excluded.execution_mode,
+                interpretation_mode = excluded.interpretation_mode,
+                interpretation_provider = excluded.interpretation_provider,
+                interpretation_model = excluded.interpretation_model,
+                interpretation_error = excluded.interpretation_error,
+                requires_mode_switch_confirmation = excluded.requires_mode_switch_confirmation,
                 updated_at = excluded.updated_at
             WHERE civitas_missions.status != 'stopped' OR excluded.status = 'stopped'
             """,
@@ -335,6 +375,12 @@ class CivitasMissionStore:
                 m.created_by,
                 m.branch_of_mission_id,
                 json.dumps(m.excluded_agent_ids),
+                m.execution_mode,
+                m.interpretation_mode,
+                m.interpretation_provider,
+                m.interpretation_model,
+                m.interpretation_error,
+                int(m.requires_mode_switch_confirmation),
                 m.created_at,
                 m.updated_at,
             ),
@@ -625,6 +671,7 @@ class CivitasMissionStore:
             mission_id=r["mission_id"],
             assignment_id=r["assignment_id"],
             status=r["status"],
+            gap_kind=r["gap_kind"] if "gap_kind" in r.keys() and r["gap_kind"] else ("forbidden_tool" if json.loads(r["unavailable_tools_json"]) else "unavailable_expertise"),
             gap_description=r["gap_description"],
             role=r["role"],
             display_name=r["display_name"],
@@ -654,7 +701,7 @@ class CivitasMissionStore:
         self._conn.execute(
             """
             INSERT INTO civitas_mission_proposals (
-                proposal_id, mission_id, assignment_id, status, gap_description,
+                proposal_id, mission_id, assignment_id, status, gap_kind, gap_description,
                 role, display_name, handle, agent_owner, model_preference,
                 requested_tools_json, authorized_tools_json, unavailable_tools_json,
                 data_access_collections_json, data_access_attachments_json,
@@ -662,9 +709,10 @@ class CivitasMissionStore:
                 created_agent_id, decided_by, decided_at, decision_note,
                 idempotency_key, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(proposal_id) DO UPDATE SET
                 status = excluded.status,
+                gap_kind = excluded.gap_kind,
                 display_name = excluded.display_name,
                 handle = excluded.handle,
                 agent_owner = excluded.agent_owner,
@@ -689,6 +737,7 @@ class CivitasMissionStore:
                 p.mission_id,
                 p.assignment_id,
                 p.status,
+                p.gap_kind,
                 p.gap_description,
                 p.role,
                 p.display_name,

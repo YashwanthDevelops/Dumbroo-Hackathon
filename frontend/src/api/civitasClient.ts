@@ -166,11 +166,27 @@ export const civitasApi = {
     objective: string;
     title?: string;
     input_mode?: "chat" | "structured";
+    execution_mode?: "keyless" | "model";
+    provider?: string | null;
+    model?: string | null;
     constraints?: Partial<MissionConstraints>;
     attachments?: { filename: string; content_type?: string; content: string }[];
     auto_launch?: boolean;
   }) =>
     civitasFetch<MissionDetail>("/civitas/missions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  switchMissionMode: (
+    missionId: string,
+    body: {
+      execution_mode: "keyless" | "model";
+      provider?: string | null;
+      model?: string | null;
+      auto_launch?: boolean;
+    },
+  ) =>
+    civitasFetch<MissionDetail>(`/civitas/missions/${missionId}/switch-mode`, {
       method: "POST",
       body: JSON.stringify(body),
     }),

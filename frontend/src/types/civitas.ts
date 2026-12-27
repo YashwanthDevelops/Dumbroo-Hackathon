@@ -500,6 +500,7 @@ export interface SpecialistProposal {
   mission_id: string;
   assignment_id: string;
   status: "pending" | "approved" | "rejected" | "expired" | "blocked";
+  gap_kind?: "unavailable_expertise" | "forbidden_tool";
   gap_description: string;
   role: string;
   display_name: string;
@@ -594,6 +595,12 @@ export interface MissionRecord {
   recovery_needed: boolean;
   cycles_used: number;
   created_by: string;
+  execution_mode?: "keyless" | "model";
+  interpretation_mode?: "keyless_deterministic" | "model_backed" | "model_failed";
+  interpretation_provider?: string | null;
+  interpretation_model?: string | null;
+  interpretation_error?: string | null;
+  requires_mode_switch_confirmation?: boolean;
   created_at: string;
   updated_at: string;
 }
