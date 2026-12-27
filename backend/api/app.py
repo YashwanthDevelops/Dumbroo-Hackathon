@@ -88,6 +88,9 @@ from backend.civitas.studio_models import (
 )
 from backend.civitas.studio_service import CivitasStudioService
 from backend.civitas.studio_store import CivitasStudioStore
+from backend.civitas.social_router import create_social_router
+from backend.civitas.social_service import CivitasSocialService
+from backend.civitas.social_store import CivitasSocialStore
 from backend.civitas.tools import list_playground_tools
 from backend.civitas.workbench_router import create_workbench_router
 from backend.civitas.workbench_store import WorkbenchStore
@@ -205,6 +208,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
     verification_store = CivitasVerificationStore(db_path=resolved_db)
     verification = CivitasVerificationEngine(civitas=civitas, store=verification_store)
     app.include_router(create_verification_router(verification))
+    social_store = CivitasSocialStore(db_path=resolved_db)
+    social = CivitasSocialService(
+        civitas=civitas,
+        social_store=social_store,
+        verification_store=verification_store,
+    )
+    app.include_router(create_social_router(social))
     workbench_store = WorkbenchStore(db_path=resolved_db)
     app.include_router(create_workbench_router(workbench_store))
 

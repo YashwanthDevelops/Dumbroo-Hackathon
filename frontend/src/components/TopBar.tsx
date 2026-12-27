@@ -8,6 +8,7 @@ const TABS: { id: WorkspaceMode; label: string }[] = [
   { id: "studio", label: "Agent Studio" },
   { id: "playground", label: "Playground" },
   { id: "verification", label: "Trust & Review" },
+  { id: "social", label: "Social" },
   { id: "workbench", label: "Workbench" },
   { id: "network", label: "Network" },
   { id: "attack", label: "Attack Lab" },
