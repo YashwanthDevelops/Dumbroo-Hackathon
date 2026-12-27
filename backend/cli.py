@@ -7,6 +7,9 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from backend.civitas.mission_engine import CivitasMissionEngine
+from backend.civitas.mission_models import CreateMissionRequest, FollowUpRequest
+from backend.civitas.mission_store import CivitasMissionStore
 from backend.civitas.providers import benchmark_ollama_model, discover_models
 from backend.civitas.runtime import CivitasRuntimeService
 from backend.civitas.runtime_models import PlaygroundRunRequest
@@ -276,6 +279,68 @@ def _print_playground(args: argparse.Namespace) -> int:
     return 0 if rec.status in ("completed", "abstained") else 1
 
 
+def _print_mission(args: argparse.Namespace) -> int:
+    db_path = args.db or os.getenv("CIVITAS_DB_PATH") or str(Path(".civitas") / "civitas.db")
+    civitas_store = CivitasStore(db_path=db_path)
+    mission_store = CivitasMissionStore(db_path=db_path)
+    try:
+        civitas = CivitasService(store=civitas_store)
+        engine = CivitasMissionEngine(civitas=civitas, mission_store=mission_store)
+        action = args.mission_action
+        if action == "list":
+            missions = engine.list_missions(workspace_id=args.workspace)
+            if args.json:
+                print(json.dumps([m.model_dump() for m in missions], indent=2))
+                return 0
+            print(f"=== Civitas Missions ({len(missions)}) ===")
+            for m in missions:
+                print(f"  {m.mission_id} [{m.status:<18}] v{m.plan_version} budget={m.budget_used}/{m.constraints.budget_limit} — {m.title}")
+            return 0
+        if action == "create":
+            detail = engine.create_mission(
+                CreateMissionRequest(
+                    workspace_id=args.workspace,
+                    objective=args.objective,
+                    auto_launch=args.auto_launch,
+                    idempotency_key=args.idempotency_key,
+                )
+            )
+        elif action == "inspect":
+            detail = engine.get_mission_detail(args.mission_id, after_seq=args.after_seq)
+        elif action == "launch":
+            detail = engine.launch_mission(args.mission_id, idempotency_key=args.idempotency_key)
+        elif action == "follow-up":
+            detail = engine.post_follow_up(
+                args.mission_id,
+                FollowUpRequest(
+                    message=args.message,
+                    idempotency_key=args.idempotency_key,
+                ),
+            )
+        elif action == "stop":
+            detail = engine.stop_mission(args.mission_id)
+        elif action == "recover":
+            detail = engine.recover_mission(args.mission_id)
+        else:
+            print(f"Unknown mission action: {action}", file=sys.stderr)
+            return 2
+    finally:
+        mission_store.close()
+        civitas_store.close()
+
+    if args.json:
+        print(json.dumps(detail.model_dump(), indent=2))
+        return 0
+    m = detail.mission
+    print(f"=== Civitas Mission {m.mission_id} ({m.status.upper()}) ===")
+    print(f"Title / Plan   : {m.title} (v{m.plan_version}, last_event_seq={detail.last_event_seq})")
+    print(f"Budget         : {m.budget_used}/{m.constraints.budget_limit}")
+    print(f"Assignments    : {len(detail.assignments)} | Events: {len(detail.events)} | Messages: {len(detail.messages)}")
+    for a in detail.assignments:
+        print(f"  - {a.task_key:<24} status={a.status:<10} outcome={a.outcome_state:<14} agent={a.assigned_handle or 'unassigned'}")
+    return 0
+
+
 def _print_rehearse(args: argparse.Namespace) -> int:
     """Run normal + all attacks + 64-run comparison cleanly with zero API keys."""
     code_normal = _print_normal_run(
@@ -343,6 +408,58 @@ def build_parser() -> argparse.ArgumentParser:
     p_pg.add_argument("--db", default=None)
     p_pg.add_argument("--json", action="store_true")
     p_pg.set_defaults(func=_print_playground)
+
+    p_msn = sub.add_parser("mission", help="Manage Civitas missions through the shared mission engine.")
+    msn_sub = p_msn.add_subparsers(dest="mission_action", required=True)
+
+    p_msn_list = msn_sub.add_parser("list", help="List persisted missions.")
+    p_msn_list.add_argument("--workspace", default=None)
+    p_msn_list.add_argument("--db", default=None)
+    p_msn_list.add_argument("--json", action="store_true")
+    p_msn_list.set_defaults(func=_print_mission)
+
+    p_msn_create = msn_sub.add_parser("create", help="Create a mission (optionally auto-launching).")
+    p_msn_create.add_argument("--objective", required=True)
+    p_msn_create.add_argument("--workspace", default="ws_fictional_education")
+    p_msn_create.add_argument("--auto-launch", action="store_true")
+    p_msn_create.add_argument("--idempotency-key", default=None)
+    p_msn_create.add_argument("--db", default=None)
+    p_msn_create.add_argument("--json", action="store_true")
+    p_msn_create.set_defaults(func=_print_mission)
+
+    p_msn_inspect = msn_sub.add_parser("inspect", help="Inspect mission detail and resumable events.")
+    p_msn_inspect.add_argument("--mission-id", required=True)
+    p_msn_inspect.add_argument("--after-seq", type=int, default=0)
+    p_msn_inspect.add_argument("--db", default=None)
+    p_msn_inspect.add_argument("--json", action="store_true")
+    p_msn_inspect.set_defaults(func=_print_mission)
+
+    p_msn_launch = msn_sub.add_parser("launch", help="Launch a mission idempotently.")
+    p_msn_launch.add_argument("--mission-id", required=True)
+    p_msn_launch.add_argument("--idempotency-key", default=None)
+    p_msn_launch.add_argument("--db", default=None)
+    p_msn_launch.add_argument("--json", action="store_true")
+    p_msn_launch.set_defaults(func=_print_mission)
+
+    p_msn_fu = msn_sub.add_parser("follow-up", help="Post a follow-up message to a mission.")
+    p_msn_fu.add_argument("--mission-id", required=True)
+    p_msn_fu.add_argument("--message", required=True)
+    p_msn_fu.add_argument("--idempotency-key", default=None)
+    p_msn_fu.add_argument("--db", default=None)
+    p_msn_fu.add_argument("--json", action="store_true")
+    p_msn_fu.set_defaults(func=_print_mission)
+
+    p_msn_stop = msn_sub.add_parser("stop", help="Stop a mission cleanly.")
+    p_msn_stop.add_argument("--mission-id", required=True)
+    p_msn_stop.add_argument("--db", default=None)
+    p_msn_stop.add_argument("--json", action="store_true")
+    p_msn_stop.set_defaults(func=_print_mission)
+
+    p_msn_rec = msn_sub.add_parser("recover", help="Recover an interrupted mission from its last checkpoint.")
+    p_msn_rec.add_argument("--mission-id", required=True)
+    p_msn_rec.add_argument("--db", default=None)
+    p_msn_rec.add_argument("--json", action="store_true")
+    p_msn_rec.set_defaults(func=_print_mission)
 
     return parser
 

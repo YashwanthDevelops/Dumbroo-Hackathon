@@ -607,9 +607,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/civitas/missions/{mission_id}/launch", response_model=MissionDetail)
-    def launch_mission(mission_id: str) -> MissionDetail:
+    def launch_mission(
+        mission_id: str,
+        idempotency_key: str | None = Query(default=None),
+    ) -> MissionDetail:
         try:
-            return missions.launch_mission(mission_id)
+            return missions.launch_mission(mission_id, idempotency_key=idempotency_key)
         except CivitasNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except CivitasConflictError as exc:

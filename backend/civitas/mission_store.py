@@ -220,6 +220,14 @@ class CivitasMissionStore:
                 FOREIGN KEY (mission_id) REFERENCES civitas_missions(mission_id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS civitas_mission_idempotency (
+                idempotency_key TEXT PRIMARY KEY,
+                action TEXT NOT NULL,
+                mission_id TEXT NOT NULL,
+                result_ref TEXT,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_missions_workspace
                 ON civitas_missions(workspace_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_mission_assignments
@@ -923,6 +931,40 @@ class CivitasMissionStore:
             )
             for r in rows
         ]
+
+    @_serialized
+    def get_idempotency(self, idempotency_key: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM civitas_mission_idempotency WHERE idempotency_key = ?",
+            (idempotency_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "idempotency_key": row["idempotency_key"],
+            "action": row["action"],
+            "mission_id": row["mission_id"],
+            "result_ref": row["result_ref"],
+            "created_at": row["created_at"],
+        }
+
+    @_serialized
+    def save_idempotency(
+        self,
+        idempotency_key: str,
+        action: str,
+        mission_id: str,
+        result_ref: str | None = None,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO civitas_mission_idempotency (
+                idempotency_key, action, mission_id, result_ref, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (idempotency_key, action, mission_id, result_ref, _utc_now()),
+        )
+        self._conn.commit()
 
     @_serialized
     def close(self) -> None:

@@ -4,7 +4,6 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
 from datetime import datetime, timezone
@@ -67,13 +66,6 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-def _detect_source_mode() -> tuple[SourceMode, str]:
-    live_flag = os.getenv("CIVITAS_LIVE_AI", "").lower() in {"1", "true", "yes"}
-    if live_flag and (os.getenv("OPENAI_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or os.getenv("GEMINI_API_KEY")):
-        return "live_env", "Live AI (Environment Configured)"
-    return "keyless_deterministic", "Keyless Deterministic (Honest Local)"
 
 
 def _classify_event_card(ev_type: str, summary: str) -> ActivityCardKind | None:
@@ -314,7 +306,6 @@ class MissionControlEngine:
         payload: dict[str, Any] | None = None,
         created_at: str | None = None,
     ) -> MissionControlEvent:
-        mode, _ = _detect_source_mode()
         ts = created_at or _utc_now()
         seq = self._store.next_event_seq(mission.mission_id)
         ev = MissionControlEvent(
@@ -329,7 +320,7 @@ class MissionControlEngine:
             linked_assignment_id=linked_assignment_id,
             linked_artifact_id=linked_artifact_id,
             linked_proposal_id=linked_proposal_id,
-            source_mode=source_mode or mode,
+            source_mode=source_mode or "keyless_deterministic",
             latency_ms=latency_ms,
             elapsed_ms=self._elapsed_ms(mission, ts),
             payload=payload or {},
@@ -811,7 +802,6 @@ class MissionControlEngine:
         activity_cards = [e for e in timeline if e.card_kind is not None]
         interventions = self._store.list_interventions(mission_id)
         pending_proposals = [p for p in detail.proposals if p.status == "pending"]
-        source_mode, source_label = _detect_source_mode()
 
         return MissionControlState(
             mission=detail.mission,
@@ -823,8 +813,8 @@ class MissionControlEngine:
             revoked_agent_ids=meta.revoked_agent_ids,
             late_replies_blocked=meta.late_replies_blocked,
             chart_generation_stopped=meta.chart_generation_stopped,
-            source_mode=source_mode,
-            source_mode_label=source_label,
+            source_mode="keyless_deterministic",
+            source_mode_label="Keyless local tools",
             replay_safe=True,
             last_event_seq=meta.last_event_seq,
             elapsed_ms=self._elapsed_ms(detail.mission),
@@ -1111,6 +1101,10 @@ class MissionControlEngine:
     def handle_follow_up(
         self, mission_id: str, req: MissionFollowUpControlRequest
     ) -> MissionControlState:
+        if req.idempotency_key:
+            existing = self._mstore.get_idempotency(f"mc_followup:{mission_id}:{req.idempotency_key}")
+            if existing is not None:
+                return self.get_state(mission_id)
         detail = self._require_detail(mission_id)
         mission = detail.mission
         meta = self._store.get_metadata(mission_id)
@@ -1122,23 +1116,40 @@ class MissionControlEngine:
         preserved_keys: list[str] = [a.task_key for a in detail.assignments]
         explanation = ""
 
-        # Record user follow-up message once
-        seq = self._mstore.next_message_seq(mission_id)
-        self._mstore.save_message(
-            MissionMessage(
-                message_id=f"msg_{secrets.token_hex(6)}",
-                mission_id=mission_id,
-                seq=seq,
-                role="user",
-                sender_label=req.sender_label,
-                kind="follow_up",
-                content=text,
-                metadata={"source": "mission_control"},
-                created_at=now,
+        explain = any(term in lower for term in ("why this agent", "why was", "who was chosen", "excluded"))
+        add_verifier = "add" in lower and "verifier" in lower
+        stop_chart = "stop" in lower and "chart" in lower
+        if explain or add_verifier or stop_chart or mission.status == "stopped":
+            # Record user follow-up message once
+            seq = self._mstore.next_message_seq(mission_id)
+            self._mstore.save_message(
+                MissionMessage(
+                    message_id=f"msg_{secrets.token_hex(6)}",
+                    mission_id=mission_id,
+                    seq=seq,
+                    role="user",
+                    sender_label=req.sender_label,
+                    kind="follow_up",
+                    content=text,
+                    metadata={"source": "mission_control"},
+                    created_at=now,
+                )
             )
-        )
 
-        if "why this agent" in lower or "why was" in lower or "who was chosen" in lower or "excluded" in lower:
+        if mission.status == "stopped":
+            explanation = (
+                "Mission is stopped. Follow-ups cannot implicitly restart stopped work. "
+                "Start a new mission or authorize a fresh run to continue."
+            )
+            self._append_control_event(
+                mission,
+                event_type="follow_up_blocked_stopped",
+                actor="mission-control",
+                summary=explanation,
+                card_kind="dispute",
+            )
+
+        elif explain:
             parts: list[str] = []
             for a in detail.assignments:
                 if a.candidate_evaluations:
@@ -1160,17 +1171,12 @@ class MissionControlEngine:
                 card_kind="recruitment",
             )
 
-        elif "add another independent verifier" in lower or ("add" in lower and "verifier" in lower):
-            existing_verifiers = {
-                a.assigned_owner
-                for a in detail.assignments
-                if a.kind == "verify" and a.assigned_owner
-            }
-            candidates = self._civitas.search_agents(workspace_id=mission.workspace_id, availability="available")
-            revoked = set(meta.revoked_agent_ids)
-            picked = next(
-                (c for c in candidates if c.agent_owner not in existing_verifiers and c.agent_id not in revoked),
-                None,
+        elif add_verifier:
+            excluded_ids = set(meta.revoked_agent_ids)
+            used_owners = {a.assigned_owner for a in detail.assignments if a.assigned_owner}
+            excluded_ids.update(
+                agent.agent_id for agent in self._civitas.search_agents(workspace_id=mission.workspace_id)
+                if agent.agent_owner in used_owners
             )
             new_key = f"independent_review_{sum(1 for a in detail.assignments if a.kind == 'verify') + 1}"
             work_keys = [a.task_key for a in detail.assignments if a.kind not in {"coordinate", "verify"}]
@@ -1188,14 +1194,16 @@ class MissionControlEngine:
                 depends_on=work_keys or ["coordinate_scope"],
                 scope_tag="review:additional",
                 estimated_cost=5,
-                status="assigned" if picked else "pending",
-                assigned_agent_id=picked.agent_id if picked else None,
-                assigned_handle=picked.handle if picked else None,
-                assigned_owner=picked.agent_owner if picked else None,
+                status="pending",
+                refused_agent_ids=sorted(excluded_ids),
                 created_at=now,
                 updated_at=now,
             )
             self._mstore.save_assignment(new_asgn)
+            if mission.status == "completed":
+                updated = self._mengine.launch_mission(mission_id)
+                new_asgn = next(a for a in updated.assignments if a.assignment_id == new_asgn.assignment_id)
+            picked = self._civitas.get_agent(new_asgn.assigned_agent_id) if new_asgn.assigned_agent_id else None
             changed_keys.append(new_key)
             explanation = (
                 f"Added independent verifier task '{new_key}'"
@@ -1220,7 +1228,7 @@ class MissionControlEngine:
                 linked_assignment_id=new_asgn.assignment_id,
             )
 
-        elif "stop chart generation" in lower or ("stop" in lower and "chart" in lower):
+        elif stop_chart:
             meta.chart_generation_stopped = True
             meta.updated_at = now
             self._store.save_metadata(meta)
@@ -1258,19 +1266,6 @@ class MissionControlEngine:
                 summary=explanation,
                 card_kind="intervention",
                 payload={"changed_task_keys": changed_keys, "preserved_task_keys": preserved_keys},
-            )
-
-        elif mission.status == "stopped":
-            explanation = (
-                "Mission is stopped. Follow-ups cannot implicitly restart stopped work. "
-                "Start a new mission or authorize a fresh run to continue."
-            )
-            self._append_control_event(
-                mission,
-                event_type="follow_up_blocked_stopped",
-                actor="mission-control",
-                summary=explanation,
-                card_kind="dispute",
             )
 
         else:
@@ -1322,6 +1317,13 @@ class MissionControlEngine:
                 created_at=_utc_now(),
             )
         )
+
+        if req.idempotency_key:
+            self._mstore.save_idempotency(
+                f"mc_followup:{mission_id}:{req.idempotency_key}",
+                "mission_control_follow_up",
+                mission_id,
+            )
 
         state = self.get_state(mission_id)
         state.changed_task_keys = changed_keys

@@ -248,6 +248,7 @@ class MissionFollowUpControlRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     sender_label: str = "Coordinator"
     actor: str = "coordinator-human"
+    idempotency_key: str | None = None
 
 
 class MissionLateReplyRequest(BaseModel):

@@ -28,6 +28,16 @@ AssignmentStatus = Literal[
     "invalidated",
     "blocked",
     "failed",
+    "stopped",
+]
+
+AssignmentOutcomeState = Literal[
+    "pending",
+    "work_submitted",
+    "accepted",
+    "blocked",
+    "failed",
+    "stopped",
 ]
 
 AssignmentKind = Literal["coordinate", "analyze", "research", "route", "verify", "synthesize"]
@@ -113,6 +123,7 @@ class AssignmentRecord(BaseModel):
     deadline: str | None = None
     estimated_cost: int = 5
     status: AssignmentStatus = "pending"
+    outcome_state: AssignmentOutcomeState = "pending"
     assigned_agent_id: str | None = None
     assigned_handle: str | None = None
     assigned_owner: str | None = None
@@ -270,6 +281,12 @@ class MissionDetail(BaseModel):
     specialists: list[TemporarySpecialistMeta] = Field(default_factory=list)
     inbox_messages: list[InboxMessage] = Field(default_factory=list)
     events: list[MissionEvent] = Field(default_factory=list)
+    active_plan: PlanVersionSnapshot | None = None
+    selected_agents: list[dict[str, Any]] = Field(default_factory=list)
+    handoffs: list[dict[str, Any]] = Field(default_factory=list)
+    tool_outcomes: list[dict[str, Any]] = Field(default_factory=list)
+    review_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    last_event_seq: int = 0
 
 
 # ------------------------------------------------------------------
@@ -285,6 +302,7 @@ class CreateMissionRequest(BaseModel):
     structured_tasks: list[dict[str, Any]] | None = None
     auto_launch: bool = False
     created_by: str = "coordinator-human"
+    idempotency_key: str | None = None
 
 
 class BranchMissionRequest(BaseModel):
@@ -312,6 +330,7 @@ class FollowUpRequest(BaseModel):
     attachments: list[MissionAttachmentInput] = Field(default_factory=list)
     sender_label: str = "Coordinator"
     execute_immediately: bool = True
+    idempotency_key: str | None = None
 
 
 class ProposalConfigureRequest(BaseModel):

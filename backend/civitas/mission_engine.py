@@ -218,7 +218,7 @@ def _default_task_blueprints(
     )
 
     # Data / CSV / attendance / financial / specialty task (affected by time scope changes!)
-    if has_csv or any(k in lower for k in ("attendance", "csv", "dataset", "anomaly", "september", "october", "data", "metrics", "budget")):
+    if has_csv or any(k in lower for k in ("attendance", "csv", "dataset", "anomaly", "data", "metrics", "budget")):
         tasks.append(
             {
                 "task_key": "analyze_data",
@@ -271,8 +271,13 @@ def _default_task_blueprints(
             }
         )
 
-    # Ensure at least one substantive work task exists even for generic objectives
     if len(tasks) == 1:
+        if not unavailable_tools and not attachments and not re.search(
+            r"\b(policy|policies|memos?|documents?|rules?)\b", lower
+        ):
+            raise CivitasError(
+                "Unsupported objective. Ask about fictional attendance, CSV data, routes, policy or provenance."
+            )
         tasks.append(
             {
                 "task_key": "analyze_primary",
@@ -507,26 +512,125 @@ class CivitasMissionEngine:
     def list_missions(self, workspace_id: str | None = None) -> list[MissionRecord]:
         return self._store.list_missions(workspace_id=workspace_id)
 
+    def _derive_outcome_state(self, asg: AssignmentRecord) -> str:
+        if asg.status == "stopped":
+            return "stopped"
+        if asg.status == "blocked":
+            return "blocked"
+        if asg.status in ("failed", "refused"):
+            return "failed"
+        if asg.status == "reviewed" and asg.review_verdict == "approved":
+            return "accepted"
+        if asg.status == "completed":
+            return "accepted" if asg.submission_verified else "work_submitted"
+        return "pending"
+
     def get_mission_detail(self, mission_id: str, after_seq: int = 0) -> MissionDetail:
         mission = self._store.get_mission(mission_id)
         if mission is None:
             raise CivitasNotFoundError(f"Unknown mission: {mission_id}")
         self._enforce_specialist_expiries(mission_id)
+        raw_assignments = self._store.list_assignments(mission_id)
+        assignments = [
+            a.model_copy(update={"outcome_state": self._derive_outcome_state(a)})
+            for a in raw_assignments
+        ]
+        inbox_messages = self._store.list_inbox_messages(mission_id)
+        events = self._store.list_events(mission_id, after_seq=after_seq)
+        all_events = events if after_seq == 0 else self._store.list_events(mission_id, after_seq=0)
+        last_event_seq = all_events[-1].seq if all_events else mission.last_checkpoint_seq
+
+        active_plan = next(
+            (pv for pv in reversed(mission.plan_versions) if pv.version == mission.plan_version),
+            mission.plan_versions[-1] if mission.plan_versions else None,
+        )
+        selected_agents = [
+            {
+                "assignment_id": a.assignment_id,
+                "task_key": a.task_key,
+                "title": a.title,
+                "kind": a.kind,
+                "plan_version": a.plan_version,
+                "agent_id": a.assigned_agent_id,
+                "handle": a.assigned_handle,
+                "agent_owner": a.assigned_owner,
+                "status": a.status,
+                "outcome_state": a.outcome_state,
+            }
+            for a in assignments
+            if a.assigned_agent_id is not None
+        ]
+        handoffs = [
+            {
+                "inbox_id": m.inbox_id,
+                "seq": m.seq,
+                "message_type": m.message_type,
+                "from_agent_id": m.from_agent_id,
+                "from_handle": m.from_handle,
+                "to_agent_id": m.to_agent_id,
+                "to_handle": m.to_handle,
+                "assignment_id": m.assignment_id,
+                "summary": m.summary,
+                "created_at": m.created_at,
+            }
+            for m in inbox_messages
+        ]
+        tool_outcomes = [
+            {
+                "assignment_id": a.assignment_id,
+                "task_key": a.task_key,
+                "agent_id": a.assigned_agent_id,
+                "handle": a.assigned_handle,
+                "required_tools": a.required_tools,
+                "status": a.status,
+                "outcome_state": a.outcome_state,
+                "output_summary": a.output_summary,
+                "output_data": a.output_data,
+            }
+            for a in assignments
+            if a.output_summary is not None or a.output_data is not None
+        ]
+        review_decisions = [
+            {
+                "assignment_id": a.assignment_id,
+                "task_key": a.task_key,
+                "review_of_assignment_id": a.review_of_assignment_id,
+                "reviewer_agent_id": a.assigned_agent_id,
+                "reviewer_handle": a.assigned_handle,
+                "reviewer_owner": a.assigned_owner,
+                "verdict": a.review_verdict,
+                "notes": a.review_notes,
+                "status": a.status,
+                "outcome_state": a.outcome_state,
+            }
+            for a in assignments
+            if a.kind == "verify" or a.review_verdict is not None
+        ]
         return MissionDetail(
             mission=mission,
             messages=self._store.list_messages(mission_id),
             attachments=self._store.list_attachments(mission_id),
-            assignments=self._store.list_assignments(mission_id),
+            assignments=assignments,
             proposals=self._store.list_proposals(mission_id),
             specialists=self._store.list_specialists(mission_id),
-            inbox_messages=self._store.list_inbox_messages(mission_id),
-            events=self._store.list_events(mission_id, after_seq=after_seq),
+            inbox_messages=inbox_messages,
+            events=events,
+            active_plan=active_plan,
+            selected_agents=selected_agents,
+            handoffs=handoffs,
+            tool_outcomes=tool_outcomes,
+            review_decisions=review_decisions,
+            last_event_seq=last_event_seq,
         )
 
     # ------------------------------------------------------------------
     # Mission Creation & Editable Preview
     # ------------------------------------------------------------------
     def create_mission(self, req: CreateMissionRequest) -> MissionDetail:
+        if req.idempotency_key:
+            existing = self._store.get_idempotency(f"create:{req.idempotency_key}")
+            if existing is not None:
+                return self.get_mission_detail(existing["mission_id"])
         self._civitas.get_workspace(req.workspace_id)
         now = _utc_now()
         mission_id = f"msn_{secrets.token_hex(6)}"
@@ -642,6 +746,11 @@ class CivitasMissionEngine:
                 req.created_by,
                 f"Created mission '{title}' with {len(assignments)} planned assignments.",
                 {"plan_version": 1, "input_mode": req.input_mode},
+            )
+
+        if req.idempotency_key:
+            self._store.save_idempotency(
+                f"create:{req.idempotency_key}", "create_mission", mission_id
             )
 
         if req.auto_launch and not ambiguity_flags:
@@ -1212,25 +1321,60 @@ class CivitasMissionEngine:
     # ------------------------------------------------------------------
     # Execution, Concurrency, Signing & Independent Review
     # ------------------------------------------------------------------
-    def launch_mission(self, mission_id: str) -> MissionDetail:
-        mission = self._require_mission(mission_id)
-        if mission.status == "stopped":
-            raise CivitasConflictError("Stopped mission cannot be revived without starting a new mission or explicit recovery.")
-        if mission.status == "needs_clarification":
-            raise CivitasError("Mission has unresolved ambiguity flags. Clarify the request in chat before launching.")
-        mission = mission.model_copy(update={"status": "running", "recovery_needed": False, "updated_at": _utc_now()})
-        self._store.save_mission(mission)
-        self._emit_event(mission_id, "mission.launched", "coordinator-human", f"Launched mission plan v{mission.plan_version}.", {"plan_version": mission.plan_version})
-        return self._execute_mission_loop(mission_id)
+    def launch_mission(self, mission_id: str, idempotency_key: str | None = None) -> MissionDetail:
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            if idempotency_key:
+                existing = self._store.get_idempotency(f"launch:{mission_id}:{idempotency_key}")
+                if existing is not None:
+                    return self.get_mission_detail(mission_id)
+            if mission.status == "stopped":
+                raise CivitasConflictError("Stopped mission cannot be revived without starting a new mission or explicit recovery.")
+            if mission.status == "needs_clarification":
+                raise CivitasError("Mission has unresolved ambiguity flags. Clarify the request in chat before launching.")
+            current_assignments = [
+                a for a in self._store.list_assignments(mission_id)
+                if a.plan_version == mission.plan_version
+            ]
+            has_pending = any(a.status in ("pending", "assigned", "running") for a in current_assignments)
+            if mission.status == "completed" and not has_pending:
+                if idempotency_key:
+                    self._store.save_idempotency(f"launch:{mission_id}:{idempotency_key}", "launch_mission", mission_id)
+                return self.get_mission_detail(mission_id)
+            if mission.status == "awaiting_approval" and not has_pending:
+                if idempotency_key:
+                    self._store.save_idempotency(f"launch:{mission_id}:{idempotency_key}", "launch_mission", mission_id)
+                return self.get_mission_detail(mission_id)
+            mission = mission.model_copy(update={"status": "running", "recovery_needed": False, "updated_at": _utc_now()})
+            self._store.save_mission(mission)
+            self._emit_event(mission_id, "mission.launched", "coordinator-human", f"Launched mission plan v{mission.plan_version}.", {"plan_version": mission.plan_version})
+            detail = self._execute_mission_loop(mission_id)
+            if idempotency_key:
+                self._store.save_idempotency(f"launch:{mission_id}:{idempotency_key}", "launch_mission", mission_id)
+            return detail
 
     def stop_mission(self, mission_id: str) -> MissionDetail:
-        mission = self._require_mission(mission_id)
-        now = _utc_now()
-        mission = mission.model_copy(update={"status": "stopped", "recovery_needed": False, "updated_at": now})
-        self._store.save_mission(mission)
-        self._emit_event(mission_id, "mission.stopped", "coordinator-human", "Mission stopped explicitly. Stale approvals and replies are blocked.")
-        self._post_message(mission_id, "system", "System", "Mission stopped. No further work or specialist approvals will execute.", kind="system")
-        return self.get_mission_detail(mission_id)
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            if mission.status == "stopped":
+                return self.get_mission_detail(mission_id)
+            now = _utc_now()
+            for asg in self._store.list_assignments(mission_id):
+                if asg.plan_version == mission.plan_version and asg.status in ("pending", "assigned", "running"):
+                    self._store.save_assignment(
+                        asg.model_copy(
+                            update={
+                                "status": "stopped",
+                                "outcome_state": "stopped",
+                                "updated_at": now,
+                            }
+                        )
+                    )
+            mission = mission.model_copy(update={"status": "stopped", "recovery_needed": False, "updated_at": now})
+            self._store.save_mission(mission)
+            self._emit_event(mission_id, "mission.stopped", "coordinator-human", "Mission stopped explicitly. Stale approvals and replies are blocked.")
+            self._post_message(mission_id, "system", "System", "Mission stopped. No further work or specialist approvals will execute.", kind="system")
+            return self.get_mission_detail(mission_id)
 
     def recover_mission(self, mission_id: str) -> MissionDetail:
         mission = self._require_mission(mission_id)
@@ -1446,6 +1590,9 @@ class CivitasMissionEngine:
             if tool_id == "csv_inspect":
                 res = execute_local_tool("csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols)
                 row_count = res.get("row_count", 0)
+                if (csv_text is None and not rows and mission.constraints.time_scope
+                        and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}):
+                    raise ValueError("Attach data for this scope. Built-in attendance covers September only.")
                 if not row_count:
                     raise ValueError("No CSV rows match the requested scope.")
                 if csv_text is None and not rows:
@@ -1892,7 +2039,19 @@ class CivitasMissionEngine:
     # Conversational Follow-ups, Explanations & Live Plan Revision
     # ------------------------------------------------------------------
     def post_follow_up(self, mission_id: str, req: FollowUpRequest) -> MissionDetail:
-        mission = self._require_mission(mission_id)
+        with self._lock:
+            mission = self._require_mission(mission_id)
+            if req.idempotency_key:
+                existing = self._store.get_idempotency(f"followup:{mission_id}:{req.idempotency_key}")
+                if existing is not None:
+                    return self.get_mission_detail(mission_id)
+            detail = self._post_follow_up_impl(mission, req)
+            if req.idempotency_key:
+                self._store.save_idempotency(f"followup:{mission_id}:{req.idempotency_key}", "post_follow_up", mission_id)
+            return detail
+
+    def _post_follow_up_impl(self, mission: MissionRecord, req: FollowUpRequest) -> MissionDetail:
+        mission_id = mission.mission_id
         if req.attachments:
             self._save_attachments(mission_id, req.attachments)
 
