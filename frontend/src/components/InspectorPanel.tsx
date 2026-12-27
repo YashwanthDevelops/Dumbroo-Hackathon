@@ -322,20 +322,64 @@ export function InspectorPanel() {
           <>
             {/* AI Trace */}
             {run.ai_trace && (
-              <div>
-                <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
-                  AI Interpretation ({run.ai_trace.mode})
+              <div data-testid="ai-trace-card">
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
+                  <span>AI Interpretation ({run.ai_trace.mode})</span>
+                  <span className="font-mono text-[9.5px] font-normal text-[#71717A]">
+                    {run.ai_trace.prompt_version}
+                  </span>
                 </div>
-                <div className="rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2.5 text-[11px]">
+                <div className="flex flex-col gap-2 rounded-lg border border-[#EBEBEF] bg-[#FAFAFA] p-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#52525B]">
+                    <span className="font-mono font-semibold text-[#111827]">
+                      {run.ai_trace.model}
+                    </span>
+                    {run.ai_trace.input_hash && (
+                      <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-[#71717A] ring-1 ring-[#E4E4E7]">
+                        key:{run.ai_trace.input_hash}
+                      </span>
+                    )}
+                  </div>
                   <div className="font-medium text-[#111827]">
                     {run.ai_trace.interpretation}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-[#52525B]">
+                  <div className="text-[10.5px] text-[#52525B]">
                     <strong>Proposal:</strong> {run.ai_trace.proposed_followup}
                   </div>
-                  <div className="mt-1 text-[10px] text-[#059669]">
-                    {run.ai_trace.policy_validation}
+                  <div className="rounded border border-[#D1FAE5] bg-[#ECFDF5] px-2 py-1 text-[10px] text-[#065F46]">
+                    <strong>Policy validation:</strong> {run.ai_trace.policy_validation}
                   </div>
+                  {run.ai_trace.policy_overrides && run.ai_trace.policy_overrides.length > 0 && (
+                    <div className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-2 py-1 text-[10px] text-[#92400E]">
+                      <div className="font-semibold">Deterministic Overrides:</div>
+                      <ul className="mt-0.5 list-disc pl-3.5">
+                        {run.ai_trace.policy_overrides.map((ov) => (
+                          <li key={ov}>{ov}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {run.ai_trace.prompt_text && (
+                    <details className="rounded border border-[#E4E4E7] bg-white px-2 py-1">
+                      <summary className="cursor-pointer text-[10px] font-semibold text-[#3F3F46]">
+                        Inspect Full Prompt
+                      </summary>
+                      <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[9.5px] leading-relaxed text-[#52525B]">
+                        {run.ai_trace.prompt_text}
+                      </pre>
+                    </details>
+                  )}
+                  {run.ai_trace.structured_response &&
+                    Object.keys(run.ai_trace.structured_response).length > 0 && (
+                      <details className="rounded border border-[#E4E4E7] bg-white px-2 py-1">
+                        <summary className="cursor-pointer text-[10px] font-semibold text-[#3F3F46]">
+                          Inspect Structured Response (JSON)
+                        </summary>
+                        <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[9.5px] leading-relaxed text-[#52525B]">
+                          {JSON.stringify(run.ai_trace.structured_response, null, 2)}
+                        </pre>
+                      </details>
+                    )}
                 </div>
               </div>
             )}

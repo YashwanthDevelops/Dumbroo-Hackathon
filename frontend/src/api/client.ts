@@ -1,4 +1,5 @@
 import type {
+  AIRuntimeStatus,
   AttackCaseSnapshot,
   AttackExecutionResult,
   AttackSuiteReport,
@@ -27,6 +28,7 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAIStatus: () => jsonFetch<AIRuntimeStatus>("/ai/status"),
   listScenarios: () => jsonFetch<ScenarioMeta[]>("/scenarios"),
   createRun: (params: {
     scenario_id?: string;

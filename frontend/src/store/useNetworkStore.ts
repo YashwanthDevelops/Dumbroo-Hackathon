@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/client";
 import type {
+  AIRuntimeStatus,
   EvaluationReport,
   RunState,
   ScenarioMeta,
@@ -14,6 +15,7 @@ export type ReplaySpeed = 0.5 | 1 | 2;
 
 interface NetworkStore {
   scenarios: ScenarioMeta[];
+  aiStatus: AIRuntimeStatus | null;
   run: RunState | null;
   previousRun: RunState | null;
   envelopes: SignedEnvelope[];
@@ -76,6 +78,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const useNetworkStore = create<NetworkStore>((set, get) => ({
   scenarios: [],
+  aiStatus: null,
   run: null,
   previousRun: null,
   envelopes: [],
@@ -99,8 +102,11 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
 
   init: async () => {
     try {
-      const scenarios = await api.listScenarios();
-      set({ scenarios });
+      const [scenarios, aiStatus] = await Promise.all([
+        api.listScenarios(),
+        api.getAIStatus().catch(() => null),
+      ]);
+      set({ scenarios, aiStatus });
       await get().createFreshRun({
         scenarioId: "reference_morning",
         arrivalCutoff: "08:30",

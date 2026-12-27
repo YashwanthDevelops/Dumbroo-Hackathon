@@ -10,6 +10,7 @@ const TABS: { id: WorkspaceMode; label: string }[] = [
 export function TopBar() {
   const {
     run,
+    aiStatus,
     activeMode,
     setActiveMode,
     createFreshRun,
@@ -80,9 +81,26 @@ export function TopBar() {
 
       {/* Right actions */}
       <div className="flex items-center gap-2">
-        <div className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
-          <span>{run?.ai_trace?.mode === "live" ? "Live AI" : "Recorded AI"}</span>
+        <div
+          title={
+            aiStatus
+              ? `${aiStatus.active_model} · ${aiStatus.prompt_version} (${aiStatus.live_enabled ? "Env Live AI" : "Offline Keyless"})`
+              : "Offline Keyless Recorded AI"
+          }
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B]"
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              run?.ai_trace?.mode === "live" || aiStatus?.live_enabled
+                ? "bg-[#2563EB]"
+                : "bg-[#16A34A]"
+            }`}
+          />
+          <span>
+            {run?.ai_trace?.mode === "live" || aiStatus?.live_enabled
+              ? "Live AI (Env)"
+              : "Recorded AI (Keyless)"}
+          </span>
         </div>
 
         <button

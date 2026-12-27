@@ -192,12 +192,17 @@ class Recommendation(BaseModel):
 
 class AITrace(BaseModel):
     mode: Literal["recorded", "live", "fallback"]
+    provider: str = "recorded-gemini"
     model: str
     prompt_version: str
+    input_hash: str = ""
+    prompt_text: str = ""
     input_summary: str
+    structured_response: dict[str, Any] = Field(default_factory=dict)
     interpretation: str
     proposed_followup: str
     policy_validation: str
+    policy_overrides: list[str] = Field(default_factory=list)
 
 
 class OriginDetail(BaseModel):

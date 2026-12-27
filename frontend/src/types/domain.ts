@@ -170,12 +170,32 @@ export interface Recommendation {
 
 export interface AITrace {
   mode: "recorded" | "live" | "fallback";
+  provider: string;
   model: string;
   prompt_version: string;
+  input_hash: string;
+  prompt_text: string;
   input_summary: string;
+  structured_response: Record<string, unknown>;
   interpretation: string;
   proposed_followup: string;
   policy_validation: string;
+  policy_overrides: string[];
+}
+
+export interface AIRuntimeStatus {
+  active_mode: "recorded" | "live";
+  requested_mode: string;
+  live_enabled: boolean;
+  active_provider: string;
+  active_model: string;
+  prompt_version: string;
+  recorded_entries_count: number;
+  providers_configured: {
+    openai: boolean;
+    gemini: boolean;
+  };
+  keyless_default: boolean;
 }
 
 export interface OriginDetail {

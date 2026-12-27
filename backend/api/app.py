@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from backend.ai.adapter import get_ai_runtime_status
 from backend.domain.attacks import (
     AttackCaseSnapshot,
     AttackExecutionResult,
@@ -108,6 +109,10 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/ai/status")
+    def ai_status() -> dict[str, Any]:
+        return get_ai_runtime_status()
 
     @app.get("/api/scenarios")
     def list_scenarios() -> list[dict[str, Any]]:
