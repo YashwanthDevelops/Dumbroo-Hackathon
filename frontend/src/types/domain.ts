@@ -351,3 +351,111 @@ export interface AttackSuiteReport {
   all_passed: boolean;
   results: AttackExecutionResult[];
 }
+
+export type StrategyId =
+  | "three_witnesses"
+  | "report_majority"
+  | "highest_reputation"
+  | "capability_only"
+  | "independent_source_pref"
+  | "centralized_dispatcher";
+
+export type CellTint = "good" | "warn" | "bad" | "neutral";
+
+export interface RatioStat {
+  count: number;
+  denominator: number;
+}
+
+export interface ComparisonStrategyMeta {
+  id: StrategyId;
+  name: string;
+  short_name: string;
+  description: string;
+  is_primary: boolean;
+  is_centralized_baseline: boolean;
+}
+
+export interface ComparisonScenarioMeta {
+  id: string;
+  name: string;
+  short_name: string;
+  description: string;
+  arrival_cutoff: string;
+  inquiry_budget: number;
+  feasible_route_achievable: boolean;
+  expected_optimal_route_id: string | null;
+  concealed_common_error: boolean;
+}
+
+export interface ComparisonCell {
+  strategy_id: StrategyId;
+  strategy_name: string;
+  scenario_id: string;
+  scenario_name: string;
+  disposition: "recommend" | "escalate";
+  recommended_route_id: string | null;
+  recommended_route_name: string | null;
+  predicted_eta: string | null;
+  selected_provider_id: string | null;
+  selected_provider_name: string | null;
+  inquiry_cost: number;
+  inquiry_budget: number;
+  policy_compliant: boolean;
+  factually_correct: boolean;
+  supported_completion: boolean;
+  unsupported_recommendation: boolean;
+  unnecessary_escalation: boolean;
+  factual_error: boolean;
+  missed_opportunity: boolean;
+  tied_with_centralized: boolean;
+  status_tint: CellTint;
+  summary: string;
+  decision_rationale: string;
+  policy_notes: string[];
+  factual_notes: string[];
+  provenance_reports: number;
+  provenance_origins: number;
+  provenance_qualifying: number;
+  hidden_ground_truth: {
+    true_route_passable?: Record<string, boolean>;
+    concealed_common_error?: boolean;
+    shared_hidden_root?: string | null;
+    concealed_error_description?: string | null;
+  };
+}
+
+export interface StrategySummary {
+  strategy_id: StrategyId;
+  strategy_name: string;
+  short_name: string;
+  is_primary: boolean;
+  is_centralized_baseline: boolean;
+  supported_completions: RatioStat;
+  unsupported_recommendations: RatioStat;
+  unnecessary_escalations: RatioStat;
+  factual_errors: RatioStat;
+  missed_opportunities: RatioStat;
+  policy_compliant: RatioStat;
+  factually_correct: RatioStat;
+  inquiry_count: RatioStat;
+  ties_with_centralized: RatioStat;
+}
+
+export interface ComparisonMethodology {
+  title: string;
+  constraints_held_constant: string[];
+  ground_truth_isolation: string;
+  total_executions: number;
+  strategies_count: number;
+  scenarios_count: number;
+}
+
+export interface ComparisonReport {
+  total_runs: number;
+  strategies: ComparisonStrategyMeta[];
+  scenarios: ComparisonScenarioMeta[];
+  cells: ComparisonCell[];
+  summaries: StrategySummary[];
+  methodology: ComparisonMethodology;
+}

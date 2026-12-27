@@ -12,6 +12,10 @@ from backend.domain.attacks import (
     AttackLabEngine,
     AttackSuiteReport,
 )
+from backend.domain.comparison import (
+    ComparisonEngine,
+    ComparisonReport,
+)
 from backend.domain.engine import InvestigationEngine
 from backend.domain.models import (
     EvaluationReport,
@@ -98,6 +102,7 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
 
     engine = InvestigationEngine()
     attack_lab = AttackLabEngine()
+    comparison_engine = ComparisonEngine()
     store = SQLiteRunStore(db_path=db_path)
 
     @app.get("/api/health")
@@ -354,6 +359,17 @@ def create_app(db_path: str = ":memory:") -> FastAPI:
             return attack_lab.reset_case(case_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Controlled Comparison Workbench endpoints (R26, R27 — 6 x 8 = 48)
+    # ------------------------------------------------------------------
+    @app.get("/api/comparison", response_model=ComparisonReport)
+    def get_comparison() -> ComparisonReport:
+        return comparison_engine.get_or_run()
+
+    @app.post("/api/comparison/run", response_model=ComparisonReport)
+    def run_comparison() -> ComparisonReport:
+        return comparison_engine.run_comparison()
 
     return app
 

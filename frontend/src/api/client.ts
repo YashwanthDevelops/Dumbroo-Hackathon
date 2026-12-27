@@ -2,6 +2,7 @@ import type {
   AttackCaseSnapshot,
   AttackExecutionResult,
   AttackSuiteReport,
+  ComparisonReport,
   EvaluationReport,
   LedgerEntry,
   Observation,
@@ -127,4 +128,7 @@ export const api = {
     jsonFetch<AttackSuiteReport>("/attacks/run-all", { method: "POST" }),
   resetAllAttacks: () =>
     jsonFetch<AttackCaseSnapshot[]>("/attacks/reset", { method: "POST" }),
+  getComparison: () => jsonFetch<ComparisonReport>("/comparison"),
+  runComparison: () =>
+    jsonFetch<ComparisonReport>("/comparison/run", { method: "POST" }),
 };

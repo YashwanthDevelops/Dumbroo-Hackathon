@@ -5,6 +5,7 @@ import { NetworkCanvas } from "./components/NetworkCanvas";
 import { LogsDrawer } from "./components/LogsDrawer";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { AttackLabWorkspace } from "./components/AttackLabWorkspace";
+import { CompareWorkspace } from "./components/CompareWorkspace";
 import { useNetworkStore } from "./store/useNetworkStore";
 
 export function App() {
@@ -36,16 +37,7 @@ export function App() {
       ) : activeMode === "attack" ? (
         <AttackLabWorkspace />
       ) : (
-        <div className="grid flex-1 place-items-center bg-[#FAFAFB] p-8">
-          <div className="max-w-md rounded-xl border border-[#E4E4E7] bg-white p-6 text-center shadow-xs">
-            <h2 className="text-sm font-semibold text-[#111827]">
-              Comparison Workbench
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">
-              Scheduled for Issue #7 (6 strategies × 8 scenarios controlled comparison matrix).
-            </p>
-          </div>
-        </div>
+        <CompareWorkspace />
       )}
     </div>
   );
