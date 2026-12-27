@@ -274,6 +274,29 @@ export const civitasApi = {
         body: JSON.stringify({ note }),
       },
     ),
+  injectControlledFault: (
+    missionId: string,
+    assignmentId: string,
+    body: {
+      fault_kind:
+        | "wrong_mean"
+        | "wrong_direction_route"
+        | "impersonation"
+        | "fabricated_praise"
+        | "tampered_submission"
+        | "stale_submission"
+        | "replay_submission"
+        | "honest_uncertainty";
+      auto_replace?: boolean;
+    },
+  ) =>
+    civitasFetch<Record<string, unknown>>(
+      `/civitas/missions/${missionId}/assignments/${assignmentId}/inject-fault`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
 
   // Agent Studio, Knowledge, Memory & Skills (Issue #13)
   listAgentVersions: (agentId: string) =>

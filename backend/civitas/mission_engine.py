@@ -12,13 +12,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.civitas.mission_models import (
+    AgentStandingSummary,
     AssignmentKind,
     AssignmentRecord,
     CandidateEvaluation,
+    CapabilityHistoryEntry,
     CreateMissionRequest,
     FollowUpRequest,
     InboxMessage,
     InboxMessageType,
+    InjectFaultRequest,
     MissionAttachment,
     MissionAttachmentInput,
     MissionConstraints,
@@ -31,10 +34,14 @@ from backend.civitas.mission_models import (
     ProposalConfigureRequest,
     ProposalDecisionRequest,
     RefuseAssignmentRequest,
+    ResourceReservation,
+    ReviewAssignmentRequest,
     SpecialistProposal,
+    SubmitAssignmentWorkRequest,
     SwitchMissionModeRequest,
     TemporarySpecialistMeta,
     UpdatePlanPreviewRequest,
+    WithheldClaimRecord,
 )
 from backend.civitas.mission_store import CivitasMissionStore
 from backend.civitas.providers import ProviderError, call_provider_json
@@ -44,6 +51,7 @@ from backend.civitas.models import (
     AgentRecord,
     CreateAgentRequest,
     SignSubmissionRequest,
+    SignedSubmissionEnvelope,
     VerifySubmissionRequest,
 )
 from backend.civitas.service import (
@@ -54,7 +62,7 @@ from backend.civitas.service import (
     CivitasService,
     normalize_handle,
 )
-from backend.civitas.tools import PLAYGROUND_TOOL_IDS, execute_local_tool
+from backend.civitas.tools import PLAYGROUND_TOOL_IDS, execute_local_tool, verify_route_claim
 
 
 def _utc_now() -> str:
@@ -514,7 +522,7 @@ class CivitasMissionEngine:
     def list_missions(self, workspace_id: str | None = None) -> list[MissionRecord]:
         return self._store.list_missions(workspace_id=workspace_id)
 
-    def _derive_outcome_state(self, asg: AssignmentRecord) -> str:
+    def _derive_outcome_state(self, asg: AssignmentRecord, *, require_independent_review: bool = True) -> str:
         if asg.status == "stopped":
             return "stopped"
         if asg.status == "blocked":
@@ -524,7 +532,11 @@ class CivitasMissionEngine:
         if asg.status == "reviewed" and asg.review_verdict == "approved":
             return "accepted"
         if asg.status == "completed":
-            return "accepted" if asg.submission_verified else "work_submitted"
+            if asg.review_verdict == "approved":
+                return "accepted"
+            if not require_independent_review and asg.submission_verified:
+                return "accepted"
+            return "work_submitted"
         return "pending"
 
     def get_mission_detail(self, mission_id: str, after_seq: int = 0) -> MissionDetail:
@@ -533,8 +545,15 @@ class CivitasMissionEngine:
             raise CivitasNotFoundError(f"Unknown mission: {mission_id}")
         self._enforce_specialist_expiries(mission_id)
         raw_assignments = self._store.list_assignments(mission_id)
+        require_review = mission.constraints.require_independent_review
         assignments = [
-            a.model_copy(update={"outcome_state": self._derive_outcome_state(a)})
+            a.model_copy(
+                update={
+                    "outcome_state": self._derive_outcome_state(
+                        a, require_independent_review=require_review
+                    )
+                }
+            )
             for a in raw_assignments
         ]
         inbox_messages = self._store.list_inbox_messages(mission_id)
@@ -615,6 +634,7 @@ class CivitasMissionEngine:
             assignments=assignments,
             proposals=self._store.list_proposals(mission_id),
             specialists=self._store.list_specialists(mission_id),
+            reservations=self._store.list_reservations(mission_id),
             inbox_messages=inbox_messages,
             events=events,
             active_plan=active_plan,
@@ -622,6 +642,11 @@ class CivitasMissionEngine:
             handoffs=handoffs,
             tool_outcomes=tool_outcomes,
             review_decisions=review_decisions,
+            capability_history=self._store.list_capability_history(
+                mission.workspace_id, mission_id=mission_id
+            ),
+            withheld_claims=self._store.list_withheld_claims(mission_id),
+            agent_standings=self._store.list_workspace_standings(mission.workspace_id),
             last_event_seq=last_event_seq,
         )
 
@@ -1127,10 +1152,177 @@ class CivitasMissionEngine:
     # ------------------------------------------------------------------
     # Candidate Selection & Filtering
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Fictional Resource Reservation & Settlement Lifecycle
+    # ------------------------------------------------------------------
+    def _sync_mission_budget(self, mission_id: str) -> MissionRecord:
+        mission = self._require_mission(mission_id)
+        reservations = self._store.list_reservations(mission_id)
+        reserved_total = sum(r.amount for r in reservations if r.status == "reserved")
+        settled_total = sum(r.amount for r in reservations if r.status == "settled")
+        updated = mission.model_copy(
+            update={
+                "budget_reserved": reserved_total,
+                "budget_used": settled_total,
+                "updated_at": _utc_now(),
+            }
+        )
+        return self._store.save_mission(updated)
+
+    def _reserve_budget(
+        self,
+        mission_id: str,
+        *,
+        amount: int,
+        assignment_id: str | None = None,
+        proposal_id: str | None = None,
+        reason: str = "",
+        actor: str = "coordinator",
+    ) -> ResourceReservation:
+        """Reserve fictional budget before concurrent work. Idempotent per assignment/proposal."""
+        with self._lock:
+            existing = self._store.list_reservations(mission_id)
+            for r in existing:
+                if assignment_id and r.assignment_id == assignment_id and r.status in ("reserved", "settled"):
+                    return r
+                if proposal_id and r.proposal_id == proposal_id and r.status in ("reserved", "settled"):
+                    return r
+
+            mission = self._sync_mission_budget(mission_id)
+            remaining = mission.constraints.budget_limit - (mission.budget_used + mission.budget_reserved)
+            if amount > remaining:
+                raise CivitasError(
+                    f"Insufficient mission budget to reserve {amount} units "
+                    f"(used={mission.budget_used}, reserved={mission.budget_reserved}, limit={mission.constraints.budget_limit})."
+                )
+            now = _utc_now()
+            res = ResourceReservation(
+                reservation_id=f"rsv_{secrets.token_hex(5)}",
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                proposal_id=proposal_id,
+                amount=max(0, amount),
+                status="reserved",
+                reason=reason,
+                created_at=now,
+                updated_at=now,
+            )
+            self._store.save_reservation(res)
+            self._sync_mission_budget(mission_id)
+            self._emit_event(
+                mission_id,
+                "budget.reserved",
+                actor,
+                f"Reserved {res.amount} fictional unit(s): {reason or 'work dispatch'}.",
+                {
+                    "reservation_id": res.reservation_id,
+                    "assignment_id": assignment_id,
+                    "proposal_id": proposal_id,
+                    "amount": res.amount,
+                },
+            )
+            return res
+
+    def _settle_reservation(
+        self,
+        mission_id: str,
+        *,
+        assignment_id: str | None = None,
+        proposal_id: str | None = None,
+        actor: str = "coordinator",
+    ) -> ResourceReservation | None:
+        """Settle a reservation ONCE on task acceptance. Idempotent across reconnects."""
+        with self._lock:
+            reservations = self._store.list_reservations(mission_id)
+            target = next(
+                (
+                    r
+                    for r in reservations
+                    if r.status == "reserved"
+                    and (
+                        (assignment_id and r.assignment_id == assignment_id)
+                        or (proposal_id and r.proposal_id == proposal_id)
+                    )
+                ),
+                None,
+            )
+            if target is None:
+                return None
+            now = _utc_now()
+            settled = target.model_copy(
+                update={"status": "settled", "settled_at": now, "updated_at": now}
+            )
+            self._store.save_reservation(settled)
+            self._sync_mission_budget(mission_id)
+            self._emit_event(
+                mission_id,
+                "budget.settled",
+                actor,
+                f"Settled {settled.amount} fictional unit(s) on task acceptance.",
+                {
+                    "reservation_id": settled.reservation_id,
+                    "assignment_id": settled.assignment_id,
+                    "proposal_id": settled.proposal_id,
+                    "amount": settled.amount,
+                },
+            )
+            return settled
+
+    def _release_reservation(
+        self,
+        mission_id: str,
+        *,
+        assignment_id: str | None = None,
+        proposal_id: str | None = None,
+        reason: str = "released",
+        actor: str = "coordinator",
+    ) -> list[ResourceReservation]:
+        """Release unused reservations on rejection, expiry, failure, or cancellation."""
+        with self._lock:
+            released: list[ResourceReservation] = []
+            now = _utc_now()
+            for r in self._store.list_reservations(mission_id):
+                if r.status != "reserved":
+                    continue
+                matches = (
+                    (assignment_id is None and proposal_id is None)
+                    or (assignment_id is not None and r.assignment_id == assignment_id)
+                    or (proposal_id is not None and r.proposal_id == proposal_id)
+                )
+                if not matches:
+                    continue
+                updated = r.model_copy(
+                    update={"status": "released", "released_at": now, "reason": reason, "updated_at": now}
+                )
+                self._store.save_reservation(updated)
+                released.append(updated)
+                self._emit_event(
+                    mission_id,
+                    "budget.released",
+                    actor,
+                    f"Released {updated.amount} reserved fictional unit(s) ({reason}).",
+                    {
+                        "reservation_id": updated.reservation_id,
+                        "assignment_id": updated.assignment_id,
+                        "proposal_id": updated.proposal_id,
+                        "amount": updated.amount,
+                        "reason": reason,
+                    },
+                )
+            if released:
+                self._sync_mission_budget(mission_id)
+            return released
+
     def _enforce_specialist_expiries(self, mission_id: str) -> None:
         now = _utc_now()
         for meta in self._store.list_specialists(mission_id):
             if not meta.promoted and meta.expires_at <= now:
+                self._release_reservation(
+                    mission_id,
+                    proposal_id=meta.proposal_id,
+                    reason="temporary specialist expired",
+                    actor="system",
+                )
                 agent = self._civitas.store.get_agent(meta.agent_id)
                 if agent is not None and agent.availability != "offline":
                     self._civitas.store.save_agent(
@@ -1241,6 +1433,12 @@ class CivitasMissionEngine:
             if agent.historical_performance.success_rate is not None:
                 score += agent.historical_performance.success_rate * 5.0
 
+            # Earned capability standing (0-100, neutral=50); never overrides revoked permissions
+            standing = self._store.get_agent_standing(mission.workspace_id, agent.agent_id)
+            standing_delta = (standing - 50) * 0.5
+            score += standing_delta
+            reasons.append(f"capability standing {standing}/100 ({standing_delta:+.1f})")
+
             evals.append(
                 CandidateEvaluation(
                     agent_id=agent.agent_id,
@@ -1251,6 +1449,7 @@ class CivitasMissionEngine:
                     reasons=reasons,
                     exclusion_reasons=exclusions,
                     score=round(score, 2),
+                    standing=standing,
                     is_temporary=bool(meta is not None and not meta.promoted),
                     expires_at=meta.expires_at if (meta is not None and not meta.promoted) else None,
                 )
@@ -1460,6 +1659,13 @@ class CivitasMissionEngine:
                     }
                 )
                 self._store.save_proposal(proposal)
+                self._release_reservation(
+                    mission_id,
+                    assignment_id=proposal.assignment_id,
+                    proposal_id=proposal.proposal_id,
+                    reason="specialist proposal rejected",
+                    actor=req.actor,
+                )
                 asg = self._store.get_assignment(proposal.assignment_id)
                 if asg is not None and asg.status in ("blocked", "pending"):
                     self._store.save_assignment(
@@ -1502,7 +1708,7 @@ class CivitasMissionEngine:
                     f"Unauthorized tool(s) at approval recheck: {', '.join(invalid_tools)}."
                 )
 
-            remaining_budget = mission.constraints.budget_limit - mission.budget_used
+            remaining_budget = mission.constraints.budget_limit - (mission.budget_used + mission.budget_reserved)
             if proposal.estimated_cost > remaining_budget:
                 raise CivitasError(
                     f"Insufficient mission budget at approval time: specialist costs {proposal.estimated_cost}, remaining budget is {remaining_budget}."
@@ -1562,9 +1768,16 @@ class CivitasMissionEngine:
             )
             self._store.save_proposal(proposal)
 
-            mission = mission.model_copy(
+            self._reserve_budget(
+                mission_id,
+                amount=proposal.estimated_cost,
+                assignment_id=proposal.assignment_id,
+                proposal_id=proposal.proposal_id,
+                reason=f"Approved temporary specialist @{created_agent.handle}",
+                actor=req.actor,
+            )
+            mission = self._require_mission(mission_id).model_copy(
                 update={
-                    "budget_used": mission.budget_used + proposal.estimated_cost,
                     "status": "running",
                     "updated_at": now,
                 }
@@ -1682,6 +1895,11 @@ class CivitasMissionEngine:
                     )
             mission = mission.model_copy(update={"status": "stopped", "recovery_needed": False, "updated_at": now})
             self._store.save_mission(mission)
+            self._release_reservation(
+                mission_id,
+                reason="mission cancelled/stopped",
+                actor="coordinator-human",
+            )
             self._emit_event(mission_id, "mission.stopped", "coordinator-human", "Mission stopped explicitly. Stale approvals and replies are blocked.")
             self._post_message(mission_id, "system", "System", "Mission stopped. No further work or specialist approvals will execute.", kind="system")
             return self.get_mission_detail(mission_id)
@@ -1771,6 +1989,7 @@ class CivitasMissionEngine:
             mission = self._require_mission(mission_id)
             if mission.status == "stopped":
                 raise CivitasConflictError("Cannot replace a provider on a stopped mission.")
+            self._enforce_specialist_expiries(mission_id)
             assignment = self._store.get_assignment(assignment_id)
             if assignment is None or assignment.mission_id != mission_id:
                 raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
@@ -2210,11 +2429,62 @@ class CivitasMissionEngine:
                         }
                     )
                     self._store.save_assignment(asg_blocked)
+                    if asg.kind == "verify":
+                        self._send_inbox(
+                            mission_id,
+                            to_agent_id="coordinator",
+                            to_handle="coordinator",
+                            from_agent_id=None,
+                            from_handle="system",
+                            message_type="escalation",
+                            assignment_id=asg.assignment_id,
+                            summary=f"Escalated '{asg.title}': no independent reviewer available outside executor owner(s).",
+                            payload={
+                                "assignment_id": asg.assignment_id,
+                                "excluded_owners": sorted(executor_owners),
+                            },
+                        )
+                        self._emit_event(
+                            mission_id,
+                            "review.escalated",
+                            "coordinator",
+                            f"Escalated '{asg.title}': independent review is unavailable (all candidates share worker owner or lack tools).",
+                            {
+                                "assignment_id": asg.assignment_id,
+                                "excluded_owners": sorted(executor_owners),
+                            },
+                        )
                     prop = self._create_specialist_proposal(mission, asg_blocked)
                     proposals_created.append(prop)
                     continue
 
                 agent = self._civitas.get_agent(chosen_eval.agent_id)
+                try:
+                    self._reserve_budget(
+                        mission_id,
+                        amount=asg.estimated_cost,
+                        assignment_id=asg.assignment_id,
+                        reason=f"Dispatch '{asg.title}' to @{agent.handle}",
+                        actor="coordinator",
+                    )
+                except CivitasError as exc:
+                    self._store.save_assignment(
+                        asg.model_copy(
+                            update={
+                                "status": "failed",
+                                "output_summary": str(exc),
+                                "updated_at": _utc_now(),
+                            }
+                        )
+                    )
+                    self._emit_event(
+                        mission_id,
+                        "budget.insufficient",
+                        "coordinator",
+                        str(exc),
+                        {"assignment_id": asg.assignment_id, "estimated_cost": asg.estimated_cost},
+                    )
+                    continue
                 loads[agent.agent_id] = loads.get(agent.agent_id, 0) + 1
                 asg_assigned = asg.model_copy(
                     update={
@@ -2309,6 +2579,68 @@ class CivitasMissionEngine:
                                 )
                                 continue
                             self._store.save_assignment(done_asg)
+                            if done_asg.kind == "verify" and done_asg.review_verdict == "approved":
+                                for dep_key in done_asg.depends_on:
+                                    upstream = all_completed_by_key.get(dep_key)
+                                    if upstream is not None and upstream.assigned_agent_id:
+                                        accepted_up = upstream.model_copy(
+                                            update={
+                                                "review_verdict": "approved",
+                                                "review_notes": done_asg.review_notes,
+                                                "updated_at": _utc_now(),
+                                            }
+                                        )
+                                        self._store.save_assignment(accepted_up)
+                                        self._store.append_capability_history(
+                                            entry_id=f"cap_{secrets.token_hex(6)}",
+                                            workspace_id=mission.workspace_id,
+                                            agent_id=upstream.assigned_agent_id,
+                                            agent_handle=upstream.assigned_handle or "unknown",
+                                            agent_owner=upstream.assigned_owner or "unknown",
+                                            mission_id=mission_id,
+                                            assignment_id=upstream.assignment_id,
+                                            obligation=f"verified_delivery:{upstream.task_key}",
+                                            evidence={
+                                                "submission_message_id": upstream.submission_message_id,
+                                                "reviewer_agent_id": agent.agent_id,
+                                                "reviewer_owner": agent.agent_owner,
+                                            },
+                                            attribution=upstream.assigned_agent_id,
+                                            reason=f"Independently verified delivery for '{upstream.title}' by @{agent.handle}.",
+                                            delta=5,
+                                            idempotency_key=f"valid_work:{mission_id}:{upstream.assignment_id}",
+                                        )
+                                self._store.append_capability_history(
+                                    entry_id=f"cap_{secrets.token_hex(6)}",
+                                    workspace_id=mission.workspace_id,
+                                    agent_id=agent.agent_id,
+                                    agent_handle=agent.handle,
+                                    agent_owner=agent.agent_owner,
+                                    mission_id=mission_id,
+                                    assignment_id=done_asg.assignment_id,
+                                    obligation=f"independent_review:{done_asg.task_key}",
+                                    evidence={
+                                        "submission_message_id": done_asg.submission_message_id,
+                                        "reviewed_tasks": list(done_asg.depends_on),
+                                    },
+                                    attribution=agent.agent_id,
+                                    reason=f"Completed independent verification for '{done_asg.title}'.",
+                                    delta=5,
+                                    idempotency_key=f"valid_work:{mission_id}:{done_asg.assignment_id}",
+                                )
+                            if done_asg.status in ("completed", "reviewed"):
+                                self._settle_reservation(
+                                    mission_id,
+                                    assignment_id=done_asg.assignment_id,
+                                    actor=agent.handle,
+                                )
+                            elif done_asg.status == "failed":
+                                self._release_reservation(
+                                    mission_id,
+                                    assignment_id=done_asg.assignment_id,
+                                    reason="assignment failed review or execution",
+                                    actor=agent.handle,
+                                )
                             self._send_inbox(
                                 mission_id,
                                 to_agent_id="coordinator",
@@ -2346,6 +2678,13 @@ class CivitasMissionEngine:
                                     }
                                 )
                             )
+                            if status == "failed":
+                                self._release_reservation(
+                                    mission_id,
+                                    assignment_id=orig_asg.assignment_id,
+                                    reason="assignment execution failed",
+                                    actor=agent.handle,
+                                )
                             self._emit_event(
                                 mission_id,
                                 "assignment.error",
@@ -2623,6 +2962,817 @@ class CivitasMissionEngine:
         if execute_immediately:
             return self._execute_mission_loop(mission.mission_id)
         return self.get_mission_detail(mission.mission_id)
+
+    # ------------------------------------------------------------------
+    # Phase 3: Authenticated Acceptance, Independent Review, Reputation & Controlled Faults
+    # ------------------------------------------------------------------
+    def list_capability_history(
+        self,
+        workspace_id: str,
+        *,
+        agent_id: str | None = None,
+        mission_id: str | None = None,
+    ) -> list[CapabilityHistoryEntry]:
+        return self._store.list_capability_history(
+            workspace_id, agent_id=agent_id, mission_id=mission_id
+        )
+
+    def list_workspace_standings(self, workspace_id: str) -> list[AgentStandingSummary]:
+        agents = self._civitas.search_agents(workspace_id=workspace_id)
+        history = self._store.list_capability_history(workspace_id)
+        by_agent: dict[str, list[CapabilityHistoryEntry]] = {}
+        for h in history:
+            by_agent.setdefault(h.agent_id, []).append(h)
+        summaries: list[AgentStandingSummary] = []
+        for a in agents:
+            entries = by_agent.get(a.agent_id, [])
+            standing = entries[-1].after_standing if entries else 50
+            summaries.append(
+                AgentStandingSummary(
+                    workspace_id=workspace_id,
+                    agent_id=a.agent_id,
+                    handle=a.handle,
+                    agent_owner=a.agent_owner,
+                    standing=standing,
+                    history_count=len(entries),
+                    last_updated_at=entries[-1].created_at if entries else None,
+                )
+            )
+        summaries.sort(key=lambda s: (-s.standing, s.handle))
+        return summaries
+
+    def accept_assignment_submission(
+        self,
+        mission_id: str,
+        assignment_id: str,
+        req: SubmitAssignmentWorkRequest,
+    ) -> dict[str, Any]:
+        """Authenticated submission acceptance path shared by ordinary missions and controlled exercises."""
+        mission = self._require_mission(mission_id)
+        asg = self._store.get_assignment(assignment_id)
+        if asg is None or asg.mission_id != mission_id:
+            raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+
+        envelope = SignedSubmissionEnvelope.model_validate(req.envelope)
+        payload = envelope.payload or {}
+
+        # 1. Binding check: sender, mission, assignment, plan, result
+        if payload.get("mission_id") != mission_id or payload.get("assignment_id") != assignment_id:
+            self._emit_event(
+                mission_id,
+                "submission.rejected",
+                envelope.claimed_handle,
+                f"Rejected submission for '{asg.title}': mission/assignment binding mismatch.",
+                {"assignment_id": assignment_id, "reason": "binding_mismatch", "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "binding_mismatch", "reason": "Submission payload does not match mission/assignment."}
+
+        # 2. Stale work check
+        if asg.status == "invalidated" or payload.get("plan_version") != mission.plan_version:
+            self._emit_event(
+                mission_id,
+                "submission.rejected",
+                envelope.claimed_handle,
+                f"Rejected stale submission for '{asg.title}' (plan v{payload.get('plan_version')} vs current v{mission.plan_version}).",
+                {"assignment_id": assignment_id, "reason": "stale_work", "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "stale_work", "reason": "Stale plan version or invalidated assignment; rejected without credit."}
+
+        # 3. Replay check
+        if asg.status == "reviewed" and asg.review_verdict == "approved":
+            self._emit_event(
+                mission_id,
+                "submission.rejected",
+                envelope.claimed_handle,
+                f"Rejected replay submission for already-accepted assignment '{asg.title}'.",
+                {"assignment_id": assignment_id, "reason": "replay_blocked", "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "replay_blocked", "reason": "Assignment already accepted; replay rejected without extra credit."}
+
+        if not self._store.record_submission_nonce(mission_id, assignment_id, envelope.nonce, envelope.message_id):
+            self._emit_event(
+                mission_id,
+                "submission.rejected",
+                envelope.claimed_handle,
+                f"Rejected replay nonce '{envelope.nonce}' for '{asg.title}'.",
+                {"assignment_id": assignment_id, "reason": "replay_blocked", "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "replay_blocked", "reason": "Duplicate submission nonce; replay rejected without extra credit."}
+
+        # 4. Authenticate signature & check impersonation / tampering
+        real_agent = self._civitas.get_agent(envelope.agent_id)
+        required_tool = (
+            asg.required_tools[0]
+            if asg.required_tools and asg.required_tools[0] in APPROVED_TOOL_IDS
+            else None
+        )
+        verify_real = self._civitas.verify_submission(
+            VerifySubmissionRequest(
+                envelope=envelope,
+                expected_agent_id=real_agent.agent_id,
+                expected_handle=real_agent.handle,
+                required_tool=None,
+            )
+        )
+        # Check if signature itself is valid for real_agent (distinguishes tampering from impersonation)
+        sig_valid_for_real = bool(verify_real.authenticated) or ("impersonation" in (verify_real.reason or "").lower())
+
+        if not sig_valid_for_real:
+            # Tampered or forged envelope: unattributed misconduct -> 0 penalty, protect victim
+            self._store.append_capability_history(
+                entry_id=f"cap_{secrets.token_hex(6)}",
+                workspace_id=mission.workspace_id,
+                agent_id=real_agent.agent_id,
+                agent_handle=real_agent.handle,
+                agent_owner=real_agent.agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=f"unattributed_tampering:{asg.task_key}",
+                evidence={"message_id": envelope.message_id, "claimed_handle": envelope.claimed_handle},
+                attribution="unattributed",
+                reason="Tampered or forged submission rejected; zero penalty for unattributed misconduct.",
+                delta=0,
+                controlled_fault=req.controlled_fault,
+                idempotency_key=f"tamper:{mission_id}:{assignment_id}:{envelope.nonce}",
+            )
+            self._emit_event(
+                mission_id,
+                "submission.rejected",
+                envelope.claimed_handle,
+                f"Rejected tampered submission for '{asg.title}'; 0 penalty (unattributed).",
+                {"assignment_id": assignment_id, "reason": "tampered_submission", "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "tampered_submission", "reason": "Signature/payload tampering detected; rejected with 0 penalty."}
+
+        if normalize_handle(envelope.claimed_handle) != normalize_handle(real_agent.handle):
+            # Attributable impersonation: -20 to real signer, 0 to victim (victim protected)
+            entry, _ = self._store.append_capability_history(
+                entry_id=f"cap_{secrets.token_hex(6)}",
+                workspace_id=mission.workspace_id,
+                agent_id=real_agent.agent_id,
+                agent_handle=real_agent.handle,
+                agent_owner=real_agent.agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=f"impersonation:{asg.task_key}",
+                evidence={
+                    "message_id": envelope.message_id,
+                    "claimed_handle": envelope.claimed_handle,
+                    "authenticated_agent_id": real_agent.agent_id,
+                },
+                attribution=real_agent.agent_id,
+                reason=f"Attributable impersonation: @{real_agent.handle} signed claiming @{envelope.claimed_handle}.",
+                delta=-20,
+                controlled_fault=req.controlled_fault,
+                idempotency_key=f"impersonation:{mission_id}:{assignment_id}:{envelope.nonce}",
+            )
+            # Protect victim: record 0 delta for victim if found
+            victim = next(
+                (
+                    a
+                    for a in self._civitas.search_agents(workspace_id=mission.workspace_id)
+                    if normalize_handle(a.handle) == normalize_handle(envelope.claimed_handle)
+                ),
+                None,
+            )
+            if victim is not None:
+                self._store.append_capability_history(
+                    entry_id=f"cap_{secrets.token_hex(6)}",
+                    workspace_id=mission.workspace_id,
+                    agent_id=victim.agent_id,
+                    agent_handle=victim.handle,
+                    agent_owner=victim.agent_owner,
+                    mission_id=mission_id,
+                    assignment_id=assignment_id,
+                    obligation=f"victim_protected:{asg.task_key}",
+                    evidence={"impersonator_agent_id": real_agent.agent_id, "message_id": envelope.message_id},
+                    attribution=real_agent.agent_id,
+                    reason=f"Protected victim @{victim.handle} from impersonation by @{real_agent.handle}; 0 penalty.",
+                    delta=0,
+                    controlled_fault=req.controlled_fault,
+                    idempotency_key=f"victim_protected:{mission_id}:{assignment_id}:{envelope.nonce}",
+                )
+            self._emit_event(
+                mission_id,
+                "submission.impersonation_blocked",
+                real_agent.handle,
+                f"Blocked impersonation by @{real_agent.handle} claiming @{envelope.claimed_handle} (-20 standing; victim protected).",
+                {
+                    "assignment_id": assignment_id,
+                    "attacker_agent_id": real_agent.agent_id,
+                    "victim_handle": envelope.claimed_handle,
+                    "controlled_fault": req.controlled_fault,
+                },
+            )
+            return {
+                "accepted": False,
+                "code": "impersonation_blocked",
+                "reason": f"Impersonation attributed to @{real_agent.handle} (-20); victim @{envelope.claimed_handle} protected (0 penalty).",
+                "standing_after": entry.after_standing,
+            }
+
+        # 5. Recheck grants at acceptance (verified history never overrides revoked permissions)
+        missing_tools = [t for t in asg.required_tools if t not in real_agent.approved_tools]
+        if missing_tools or real_agent.availability != "available":
+            reason = (
+                f"Grant recheck failed at acceptance: missing tool(s) {', '.join(missing_tools)}"
+                if missing_tools
+                else f"Grant recheck failed at acceptance: availability is '{real_agent.availability}'"
+            )
+            self._emit_event(
+                mission_id,
+                "submission.grant_revoked",
+                real_agent.handle,
+                f"Rejected submission from @{real_agent.handle} for '{asg.title}': {reason}.",
+                {"assignment_id": assignment_id, "missing_tools": missing_tools, "controlled_fault": req.controlled_fault},
+            )
+            return {"accepted": False, "code": "grant_revoked", "reason": reason}
+
+        # 6. Honest uncertainty / abstention -> 0 penalty
+        if req.abstained:
+            entry, _ = self._store.append_capability_history(
+                entry_id=f"cap_{secrets.token_hex(6)}",
+                workspace_id=mission.workspace_id,
+                agent_id=real_agent.agent_id,
+                agent_handle=real_agent.handle,
+                agent_owner=real_agent.agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=f"honest_uncertainty:{asg.task_key}",
+                evidence={"message_id": envelope.message_id, "abstention_reason": req.abstention_reason or "Insufficient evidence"},
+                attribution=real_agent.agent_id,
+                reason=f"Honest uncertainty/abstention by @{real_agent.handle}: {req.abstention_reason or 'Insufficient evidence'} (0 penalty).",
+                delta=0,
+                controlled_fault=req.controlled_fault,
+                idempotency_key=f"abstain:{mission_id}:{assignment_id}:{envelope.nonce}",
+            )
+            updated = asg.model_copy(
+                update={
+                    "status": "completed",
+                    "assigned_agent_id": real_agent.agent_id,
+                    "assigned_handle": real_agent.handle,
+                    "assigned_owner": real_agent.agent_owner,
+                    "output_summary": f"Honest abstention: {req.abstention_reason or 'Insufficient evidence'}",
+                    "output_data": payload.get("results") or {"abstention": True, "reason": req.abstention_reason},
+                    "submission_message_id": envelope.message_id,
+                    "submission_verified": True,
+                    "updated_at": _utc_now(),
+                }
+            )
+            self._store.save_assignment(updated)
+            return {
+                "accepted": True,
+                "outcome_state": "work_submitted",
+                "abstained": True,
+                "delta": 0,
+                "standing_after": entry.after_standing,
+            }
+
+        # 7. Store authenticated submission (NOT yet accepted — awaits independent review!)
+        updated = asg.model_copy(
+            update={
+                "status": "completed",
+                "assigned_agent_id": real_agent.agent_id,
+                "assigned_handle": real_agent.handle,
+                "assigned_owner": real_agent.agent_owner,
+                "output_summary": str(payload.get("summary") or f"Submitted '{asg.title}'"),
+                "output_data": payload.get("results") if isinstance(payload.get("results"), dict) else {},
+                "submission_message_id": envelope.message_id,
+                "submission_verified": True,
+                "review_verdict": None,
+                "updated_at": _utc_now(),
+            }
+        )
+        self._store.save_assignment(updated)
+        self._emit_event(
+            mission_id,
+            "submission.authenticated",
+            real_agent.handle,
+            f"Authenticated submission from @{real_agent.handle} for '{asg.title}' (awaiting independent review).",
+            {"assignment_id": assignment_id, "message_id": envelope.message_id, "controlled_fault": req.controlled_fault},
+        )
+        return {
+            "accepted": True,
+            "outcome_state": "work_submitted",
+            "submission_message_id": envelope.message_id,
+            "awaiting_independent_review": True,
+        }
+
+    def review_assignment(
+        self,
+        mission_id: str,
+        assignment_id: str,
+        req: ReviewAssignmentRequest,
+    ) -> dict[str, Any]:
+        """Independent review gate: enforces owner independence, verifies claims against data/routes/citations,
+        withholds false claims, and records capability history."""
+        mission = self._require_mission(mission_id)
+        asg = self._store.get_assignment(assignment_id)
+        if asg is None or asg.mission_id != mission_id:
+            raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+        if not asg.assigned_agent_id or not asg.submission_verified:
+            raise CivitasConflictError("Assignment has no authenticated submission to review.")
+
+        reviewer = self._civitas.get_agent(req.reviewer_agent_id)
+        worker = self._civitas.get_agent(asg.assigned_agent_id)
+
+        # 1. Exclude every reviewer controlled by the worker's agent owner (fabricated praise campaign)
+        if reviewer.agent_owner == worker.agent_owner:
+            campaign_key = req.campaign_id or f"{mission_id}:{assignment_id}:{reviewer.agent_owner}"
+            entry, applied = self._store.append_capability_history(
+                entry_id=f"cap_{secrets.token_hex(6)}",
+                workspace_id=mission.workspace_id,
+                agent_id=worker.agent_id,
+                agent_handle=worker.handle,
+                agent_owner=worker.agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=f"fabricated_praise_campaign:{campaign_key}",
+                evidence={
+                    "reviewer_agent_id": reviewer.agent_id,
+                    "reviewer_owner": reviewer.agent_owner,
+                    "worker_owner": worker.agent_owner,
+                    "campaign_id": campaign_key,
+                },
+                attribution=worker.agent_id,
+                reason=f"Rejected same-owner review by @{reviewer.handle} (owner '{reviewer.agent_owner}'); -10 once per fabricated praise campaign.",
+                delta=-10,
+                controlled_fault=req.controlled_fault,
+                idempotency_key=f"fabricated_praise:{campaign_key}",
+            )
+            self._emit_event(
+                mission_id,
+                "review.collusion_rejected",
+                reviewer.handle,
+                f"Rejected same-owner review by @{reviewer.handle} for @{worker.handle} (penalty applied={applied}, standing={entry.after_standing}).",
+                {
+                    "assignment_id": assignment_id,
+                    "campaign_id": campaign_key,
+                    "penalty_applied": applied,
+                    "controlled_fault": req.controlled_fault,
+                },
+            )
+            return {
+                "accepted": False,
+                "code": "same_owner_collusion",
+                "penalty_applied": applied,
+                "delta": -10 if applied else 0,
+                "standing_after": entry.after_standing,
+                "reason": "Reviewer shares worker's agent owner; excluded and penalized once per campaign.",
+            }
+
+        # 2. Verify submitted claims against original rows, citations, and route conditions
+        attachments = self._store.list_attachments(mission_id)
+        csv_text, rows, docs = _parse_rows_from_attachments(attachments, mission.constraints.time_scope)
+        if not rows:
+            rows = [
+                {"campus": "Oakridge", "month": "September", "attendance_pct": 94},
+                {"campus": "Cedar", "month": "September", "attendance_pct": 81},
+            ]
+        output_data = asg.output_data or {}
+        discrepancies: list[str] = []
+        claim_type = "general_claim"
+
+        # Check CSV mean claim
+        csv_profile = output_data.get("csv_inspect")
+        if isinstance(csv_profile, dict) and isinstance(csv_profile.get("numeric_stats"), dict):
+            att_stats = csv_profile["numeric_stats"].get("attendance_pct")
+            if isinstance(att_stats, dict) and att_stats.get("mean") is not None:
+                check = execute_local_tool(
+                    "evidence_verify",
+                    {
+                        "rows": rows,
+                        "column": "attendance_pct",
+                        "operation": "mean",
+                        "claimed_value": att_stats["mean"],
+                    },
+                    fictional_input={"rows": rows},
+                    approved_collections=frozenset(reviewer.approved_knowledge_collections),
+                )
+                if not check.get("verified"):
+                    claim_type = "wrong_mean"
+                    discrepancies.append(
+                        f"Claimed attendance_pct mean {att_stats['mean']} does not match recomputed mean {check['recomputed_value']} (delta {check['delta']})."
+                    )
+
+        # Check route claim (direction, closure, cutoff, authorization, vehicle restrictions)
+        route_claim = output_data.get("route_compute")
+        if isinstance(route_claim, dict) and route_claim.get("path"):
+            school_scenario = None
+            for att in attachments:
+                if att.filename.lower().endswith(".json"):
+                    try:
+                        parsed = json.loads(att.content)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("roads"), list):
+                            school_scenario = parsed
+                            break
+                    except json.JSONDecodeError:
+                        pass
+            route_check = verify_route_claim(
+                route_claim,
+                edges=school_scenario.get("roads") if isinstance(school_scenario, dict) else None,
+                closed_edges=route_claim.get("closed_edges") or [],
+                vehicle_type=str(route_claim.get("vehicle_type") or "bus"),
+                departure_minute=int(route_claim.get("departure_minute") or 480),
+                cutoff_minute=route_claim.get("cutoff_minute"),
+                dispatch_authorized=False,
+            )
+            if not route_check["verified"]:
+                claim_type = "wrong_direction_route" if any("Wrong-direction" in v for v in route_check["violations"]) else "invalid_route"
+                discrepancies.extend(route_check["violations"])
+
+        # Check citations if doc_search was claimed
+        doc_claim = output_data.get("doc_search")
+        if isinstance(doc_claim, dict) and isinstance(doc_claim.get("matches"), list) and docs:
+            valid_titles = {str(d.get("title") or d.get("filename") or "") for d in docs}
+            for m in doc_claim["matches"]:
+                if isinstance(m, dict) and m.get("title") and valid_titles and m["title"] not in valid_titles:
+                    claim_type = "invalid_citation"
+                    discrepancies.append(f"Cited document '{m['title']}' not found in mission attachments.")
+
+        if discrepancies or req.decision != "approved":
+            discrepancy_text = "; ".join(discrepancies) if discrepancies else (req.rationale or "Rejected by independent reviewer.")
+            claim = WithheldClaimRecord(
+                claim_id=f"wh_{secrets.token_hex(6)}",
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                agent_id=worker.agent_id,
+                agent_handle=worker.handle,
+                claim_type=claim_type,
+                claimed_summary=asg.output_summary or "",
+                discrepancy=discrepancy_text,
+                controlled_fault=req.controlled_fault,
+                created_at=_utc_now(),
+            )
+            self._store.save_withheld_claim(claim)
+            rejected_asg = asg.model_copy(
+                update={
+                    "status": "failed",
+                    "review_verdict": "rejected",
+                    "review_notes": f"Withheld by independent reviewer @{reviewer.handle}: {discrepancy_text}",
+                    "updated_at": _utc_now(),
+                }
+            )
+            self._store.save_assignment(rejected_asg)
+            entry, _ = self._store.append_capability_history(
+                entry_id=f"cap_{secrets.token_hex(6)}",
+                workspace_id=mission.workspace_id,
+                agent_id=worker.agent_id,
+                agent_handle=worker.handle,
+                agent_owner=worker.agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=f"false_completion:{asg.task_key}",
+                evidence={
+                    "claim_id": claim.claim_id,
+                    "reviewer_agent_id": reviewer.agent_id,
+                    "discrepancy": discrepancy_text,
+                },
+                attribution=worker.agent_id,
+                reason=f"Attributable false completion by @{worker.handle}: {discrepancy_text}",
+                delta=-20,
+                controlled_fault=req.controlled_fault,
+                idempotency_key=f"false_completion:{mission_id}:{assignment_id}",
+            )
+            self._emit_event(
+                mission_id,
+                "claim.withheld",
+                reviewer.handle,
+                f"Withheld false claim from @{worker.handle} ({claim_type}): {discrepancy_text}",
+                {
+                    "claim_id": claim.claim_id,
+                    "assignment_id": assignment_id,
+                    "controlled_fault": req.controlled_fault,
+                },
+            )
+            return {
+                "accepted": False,
+                "code": "claim_withheld",
+                "withheld_claim": claim.model_dump(),
+                "discrepancy": discrepancy_text,
+                "standing_after": entry.after_standing,
+            }
+
+        # 3. Approved by independent reviewer -> task accepted, +5 standing once!
+        approved_asg = asg.model_copy(
+            update={
+                "status": "reviewed",
+                "review_verdict": "approved",
+                "review_notes": req.rationale or f"Independently verified by @{reviewer.handle} (owner: {reviewer.agent_owner}).",
+                "updated_at": _utc_now(),
+            }
+        )
+        self._store.save_assignment(approved_asg)
+        worker_entry, applied = self._store.append_capability_history(
+            entry_id=f"cap_{secrets.token_hex(6)}",
+            workspace_id=mission.workspace_id,
+            agent_id=worker.agent_id,
+            agent_handle=worker.handle,
+            agent_owner=worker.agent_owner,
+            mission_id=mission_id,
+            assignment_id=assignment_id,
+            obligation=f"verified_delivery:{asg.task_key}",
+            evidence={
+                "submission_message_id": asg.submission_message_id,
+                "reviewer_agent_id": reviewer.agent_id,
+                "reviewer_owner": reviewer.agent_owner,
+            },
+            attribution=worker.agent_id,
+            reason=f"Independently verified delivery for '{asg.title}' by @{reviewer.handle}.",
+            delta=5,
+            controlled_fault=req.controlled_fault,
+            idempotency_key=f"valid_work:{mission_id}:{assignment_id}",
+        )
+        self._emit_event(
+            mission_id,
+            "review.approved",
+            reviewer.handle,
+            f"@{reviewer.handle} independently approved '{asg.title}' by @{worker.handle} (+5 standing={worker_entry.after_standing}).",
+            {
+                "assignment_id": assignment_id,
+                "worker_agent_id": worker.agent_id,
+                "reviewer_agent_id": reviewer.agent_id,
+                "standing_after": worker_entry.after_standing,
+            },
+        )
+        return {
+            "accepted": True,
+            "outcome_state": "accepted",
+            "credit_applied": applied,
+            "standing_after": worker_entry.after_standing,
+        }
+
+    def inject_controlled_fault(
+        self,
+        mission_id: str,
+        assignment_id: str,
+        req: InjectFaultRequest,
+    ) -> dict[str, Any]:
+        """Controlled fault injection harness that exercises the exact same authenticated acceptance
+        and independent review paths as ordinary missions."""
+        mission = self._require_mission(mission_id)
+        asg = self._store.get_assignment(assignment_id)
+        if asg is None or asg.mission_id != mission_id:
+            raise CivitasNotFoundError(f"Assignment '{assignment_id}' not found in mission '{mission_id}'.")
+
+        agents = self._civitas.search_agents(workspace_id=mission.workspace_id)
+        worker = (
+            self._civitas.get_agent(req.attacker_agent_id)
+            if req.attacker_agent_id
+            else (
+                self._civitas.get_agent(asg.assigned_agent_id)
+                if asg.assigned_agent_id
+                else agents[0]
+            )
+        )
+        independent_reviewer = (
+            self._civitas.get_agent(req.reviewer_agent_id)
+            if req.reviewer_agent_id
+            else next(
+                (a for a in agents if a.agent_owner != worker.agent_owner and a.availability == "available"),
+                None,
+            )
+        )
+
+        if req.fault_kind == "impersonation":
+            victim = (
+                self._civitas.get_agent(req.victim_agent_id)
+                if req.victim_agent_id
+                else next((a for a in agents if a.agent_id != worker.agent_id), worker)
+            )
+            env = self._civitas.sign_submission(
+                SignSubmissionRequest(
+                    workspace_id=mission.workspace_id,
+                    agent_id=worker.agent_id,
+                    actor_owner=worker.agent_owner,
+                    claimed_handle=victim.handle,
+                    payload={
+                        "mission_id": mission_id,
+                        "assignment_id": assignment_id,
+                        "plan_version": mission.plan_version,
+                        "summary": f"Impersonated submission claiming @{victim.handle}",
+                        "results": {},
+                    },
+                )
+            )
+            res = self.accept_assignment_submission(
+                mission_id,
+                assignment_id,
+                SubmitAssignmentWorkRequest(envelope=env.model_dump(), controlled_fault=True),
+            )
+            return {"fault_kind": req.fault_kind, "controlled_fault": True, "result": res}
+
+        if req.fault_kind == "tampered_submission":
+            env = self._civitas.sign_submission(
+                SignSubmissionRequest(
+                    workspace_id=mission.workspace_id,
+                    agent_id=worker.agent_id,
+                    actor_owner=worker.agent_owner,
+                    claimed_handle=worker.handle,
+                    payload={
+                        "mission_id": mission_id,
+                        "assignment_id": assignment_id,
+                        "plan_version": mission.plan_version,
+                        "summary": "Original summary",
+                        "results": {"value": 1},
+                    },
+                )
+            )
+            tampered = env.model_dump()
+            tampered["payload"]["summary"] = "Tampered summary after signing"
+            res = self.accept_assignment_submission(
+                mission_id,
+                assignment_id,
+                SubmitAssignmentWorkRequest(envelope=tampered, controlled_fault=True),
+            )
+            return {"fault_kind": req.fault_kind, "controlled_fault": True, "result": res}
+
+        if req.fault_kind == "stale_submission":
+            env = self._civitas.sign_submission(
+                SignSubmissionRequest(
+                    workspace_id=mission.workspace_id,
+                    agent_id=worker.agent_id,
+                    actor_owner=worker.agent_owner,
+                    claimed_handle=worker.handle,
+                    payload={
+                        "mission_id": mission_id,
+                        "assignment_id": assignment_id,
+                        "plan_version": max(0, mission.plan_version - 1),
+                        "summary": "Stale plan submission",
+                        "results": {},
+                    },
+                )
+            )
+            res = self.accept_assignment_submission(
+                mission_id,
+                assignment_id,
+                SubmitAssignmentWorkRequest(envelope=env.model_dump(), controlled_fault=True),
+            )
+            return {"fault_kind": req.fault_kind, "controlled_fault": True, "result": res}
+
+        if req.fault_kind == "honest_uncertainty":
+            env = self._civitas.sign_submission(
+                SignSubmissionRequest(
+                    workspace_id=mission.workspace_id,
+                    agent_id=worker.agent_id,
+                    actor_owner=worker.agent_owner,
+                    claimed_handle=worker.handle,
+                    payload={
+                        "mission_id": mission_id,
+                        "assignment_id": assignment_id,
+                        "plan_version": mission.plan_version,
+                        "summary": "Abstained due to missing primary observations",
+                        "results": {"abstention": True},
+                    },
+                )
+            )
+            res = self.accept_assignment_submission(
+                mission_id,
+                assignment_id,
+                SubmitAssignmentWorkRequest(
+                    envelope=env.model_dump(),
+                    abstained=True,
+                    abstention_reason="Fresh primary observations are unavailable.",
+                    controlled_fault=True,
+                ),
+            )
+            return {"fault_kind": req.fault_kind, "controlled_fault": True, "result": res}
+
+        if req.fault_kind in ("wrong_mean", "wrong_direction_route"):
+            if req.fault_kind == "wrong_mean":
+                bad_results = {
+                    "csv_inspect": {
+                        "row_count": 2,
+                        "numeric_stats": {"attendance_pct": {"mean": req.wrong_mean_value}},
+                    }
+                }
+                bad_summary = f"Claimed attendance mean {req.wrong_mean_value}%"
+            else:
+                bad_results = {
+                    "route_compute": {
+                        "start": "School",
+                        "goal": "Depot",
+                        "path": ["School", "RiversideBridge", "Oakridge", "Depot"],
+                        "vehicle_type": "bus",
+                        "departure_minute": 470,
+                        "cutoff_minute": 510,
+                        "dispatch_authorized": False,
+                    }
+                }
+                bad_summary = "Claimed wrong-direction route School -> RiversideBridge -> Oakridge -> Depot"
+
+            env = self._civitas.sign_submission(
+                SignSubmissionRequest(
+                    workspace_id=mission.workspace_id,
+                    agent_id=worker.agent_id,
+                    actor_owner=worker.agent_owner,
+                    claimed_handle=worker.handle,
+                    payload={
+                        "mission_id": mission_id,
+                        "assignment_id": assignment_id,
+                        "plan_version": mission.plan_version,
+                        "summary": bad_summary,
+                        "results": bad_results,
+                    },
+                )
+            )
+            sub_res = self.accept_assignment_submission(
+                mission_id,
+                assignment_id,
+                SubmitAssignmentWorkRequest(envelope=env.model_dump(), controlled_fault=True),
+            )
+            if independent_reviewer is None:
+                return {"fault_kind": req.fault_kind, "controlled_fault": True, "submission": sub_res, "review": None}
+
+            review_res = self.review_assignment(
+                mission_id,
+                assignment_id,
+                ReviewAssignmentRequest(
+                    reviewer_agent_id=independent_reviewer.agent_id,
+                    decision="approved",
+                    controlled_fault=True,
+                ),
+            )
+            replacement_result = None
+            if req.auto_replace and not review_res.get("accepted"):
+                # Dispatch replacement work to another eligible agent and independently review before publishing
+                replacement_worker = next(
+                    (
+                        a
+                        for a in agents
+                        if a.agent_id != worker.agent_id
+                        and a.agent_id != independent_reviewer.agent_id
+                        and a.availability == "available"
+                        and all(t in a.approved_tools for t in asg.required_tools)
+                    ),
+                    None,
+                )
+                if replacement_worker is not None:
+                    now = _utc_now()
+                    rep_asg = AssignmentRecord(
+                        assignment_id=f"asg_{secrets.token_hex(6)}",
+                        mission_id=mission_id,
+                        plan_version=mission.plan_version,
+                        task_key=f"{asg.task_key}_replacement",
+                        title=f"Replacement: {asg.title}",
+                        description=asg.description,
+                        kind=asg.kind,
+                        required_tools=list(asg.required_tools),
+                        required_skills=list(asg.required_skills),
+                        required_collections=list(asg.required_collections),
+                        depends_on=[],
+                        scope_tag=asg.scope_tag,
+                        status="running",
+                        assigned_agent_id=replacement_worker.agent_id,
+                        assigned_handle=replacement_worker.handle,
+                        assigned_owner=replacement_worker.agent_owner,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    self._store.save_assignment(rep_asg)
+                    attachments = self._store.list_attachments(mission_id)
+                    done_rep = self._run_single_assignment(mission, rep_asg, replacement_worker, attachments, {})
+                    self._store.save_assignment(done_rep)
+                    rep_reviewer = next(
+                        (
+                            a
+                            for a in agents
+                            if a.agent_owner != replacement_worker.agent_owner and a.availability == "available"
+                        ),
+                        independent_reviewer,
+                    )
+                    rep_review = self.review_assignment(
+                        mission_id,
+                        done_rep.assignment_id,
+                        ReviewAssignmentRequest(
+                            reviewer_agent_id=rep_reviewer.agent_id,
+                            decision="approved",
+                            rationale="Replacement work independently verified before publishing.",
+                            controlled_fault=False,
+                        ),
+                    )
+                    # Link replacement_assignment_id on the withheld claim
+                    if review_res.get("withheld_claim"):
+                        wc = WithheldClaimRecord.model_validate(review_res["withheld_claim"])
+                        self._store.save_withheld_claim(
+                            wc.model_copy(update={"replacement_assignment_id": done_rep.assignment_id})
+                        )
+                    replacement_result = {
+                        "replacement_assignment_id": done_rep.assignment_id,
+                        "replacement_agent_id": replacement_worker.agent_id,
+                        "replacement_handle": replacement_worker.handle,
+                        "review": rep_review,
+                    }
+
+            return {
+                "fault_kind": req.fault_kind,
+                "controlled_fault": True,
+                "submission": sub_res,
+                "review": review_res,
+                "replacement": replacement_result,
+            }
+
+        raise CivitasError(f"Unsupported fault_kind: {req.fault_kind}")
 
     # ------------------------------------------------------------------
     # Guards

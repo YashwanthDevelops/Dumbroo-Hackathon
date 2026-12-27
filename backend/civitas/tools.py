@@ -631,23 +631,143 @@ def _run_evidence_verify(args: dict[str, Any], fictional_input: dict[str, Any]) 
     }
 
 
+def verify_route_claim(
+    claimed_route: dict[str, Any],
+    *,
+    edges: list[dict[str, Any]] | None = None,
+    closed_edges: list[str] | None = None,
+    vehicle_type: str = "bus",
+    departure_minute: int = 480,
+    cutoff_minute: int | None = 510,
+    dispatch_authorized: bool = False,
+) -> dict[str, Any]:
+    """Verify a submitted route claim against direction, closure, cutoff, authorization, and vehicle restrictions."""
+    road_edges = edges if edges is not None else list(_DEFAULT_ROAD_EDGES)
+    closed_set = {str(c).lower() for c in (closed_edges or [])}
+    violations: list[str] = []
+
+    path = claimed_route.get("path") or []
+    if not isinstance(path, list) or len(path) < 2:
+        violations.append("Route path is missing or has fewer than 2 nodes.")
+    else:
+        edge_map: dict[tuple[str, str], dict[str, Any]] = {}
+        reverse_map: dict[tuple[str, str], dict[str, Any]] = {}
+        for e in road_edges:
+            if not isinstance(e, dict):
+                continue
+            u, v = str(e.get("from")), str(e.get("to"))
+            edge_map[(u, v)] = e
+            reverse_map[(v, u)] = e
+
+        total_minutes = 0
+        for u, v in zip(path, path[1:]):
+            u_s, v_s = str(u), str(v)
+            edge = edge_map.get((u_s, v_s))
+            if edge is None:
+                if (u_s, v_s) in reverse_map:
+                    violations.append(
+                        f"Wrong-direction route segment '{u_s}->{v_s}': road is one-way in reverse direction '{v_s}->{u_s}'."
+                    )
+                else:
+                    violations.append(f"Non-existent road segment '{u_s}->{v_s}'.")
+                continue
+            label = str(edge.get("label") or f"{u_s}->{v_s}")
+            if label.lower() in closed_set or f"{u_s}->{v_s}".lower() in closed_set:
+                violations.append(f"Route uses closed road '{label}' ({u_s}->{v_s}).")
+            allowed_vehicles = edge.get("allowed_vehicles")
+            if isinstance(allowed_vehicles, list) and vehicle_type not in allowed_vehicles:
+                violations.append(
+                    f"Vehicle '{vehicle_type}' is restricted on '{label}' (allowed: {', '.join(allowed_vehicles)})."
+                )
+            total_minutes += int(edge.get("minutes", 0))
+
+        eta_minute = departure_minute + total_minutes
+        if cutoff_minute is not None and eta_minute > int(cutoff_minute):
+            violations.append(
+                f"Route misses arrival cutoff: ETA {eta_minute} min exceeds cutoff {int(cutoff_minute)} min."
+            )
+
+    if claimed_route.get("dispatch_authorized") is True and not dispatch_authorized:
+        violations.append("Unauthorized dispatch claim: dispatch_authorized must remain False without human approval.")
+
+    return {
+        "verified": len(violations) == 0,
+        "violations": violations,
+        "checked_conditions": ["direction", "closure", "cutoff", "authorization", "vehicle_restrictions"],
+    }
+
+
 def _run_provenance_trace(args: dict[str, Any], fictional_input: dict[str, Any]) -> dict[str, Any]:
     reports = args.get("reports") if isinstance(args.get("reports"), list) else fictional_input.get("reports")
     if not isinstance(reports, list):
         reports = []
     origins: dict[str, list[str]] = {}
+    stale_origins: list[str] = []
+    fresh_origins: list[str] = []
+    unresolved_facts: list[str] = []
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for idx, r in enumerate(reports):
+        if isinstance(r, dict):
+            rid = str(r.get("id") or f"R-{idx + 1}")
+            by_id[rid] = r
+
+    def _resolve_root(rep: dict[str, Any], fallback_id: str) -> str:
+        seen: set[str] = set()
+        curr = rep
+        curr_id = fallback_id
+        while True:
+            parent = curr.get("copied_from") or curr.get("origin_id") or curr.get("source_id")
+            if not parent or str(parent) == curr_id or str(parent) in seen:
+                return str(parent) if parent else curr_id
+            seen.add(curr_id)
+            parent_str = str(parent)
+            if parent_str in by_id:
+                curr = by_id[parent_str]
+                curr_id = parent_str
+            else:
+                return parent_str
+
+    origin_freshness: dict[str, bool] = {}
     for idx, r in enumerate(reports):
         if not isinstance(r, dict):
             continue
         rid = str(r.get("id") or f"R-{idx + 1}")
-        origin = str(r.get("origin_id") or r.get("source_id") or rid)
-        origins.setdefault(origin, []).append(rid)
+        root = _resolve_root(r, rid)
+        origins.setdefault(root, []).append(rid)
+        is_stale = bool(r.get("stale") is True or r.get("fresh") is False)
+        if root not in origin_freshness:
+            origin_freshness[root] = not is_stale
+        elif is_stale:
+            origin_freshness[root] = False
+        if r.get("unknown_fact"):
+            unresolved_facts.append(str(r["unknown_fact"]))
+
+    for origin_id, is_fresh in origin_freshness.items():
+        if is_fresh:
+            fresh_origins.append(origin_id)
+        else:
+            stale_origins.append(origin_id)
+
+    if stale_origins and not fresh_origins:
+        unresolved_facts.append(
+            f"Current ground truth remains unresolved: all {len(reports)} report(s) trace to stale origin(s) {', '.join(stale_origins)}."
+        )
 
     return {
         "total_reports": len(reports),
         "distinct_origins": len(origins),
+        "fresh_origins": fresh_origins,
+        "stale_origins": stale_origins,
+        "extra_corroboration": max(0, len(fresh_origins) - 1),
         "collapsed_mirrors": max(0, len(reports) - len(origins)),
         "origin_groups": origins,
+        "unresolved_facts": unresolved_facts,
+        "provenance_limits": (
+            "Provenance tracing collapses copied or mirrored reports to their root source. "
+            "Multiple copies of a single stale observation provide zero extra corroboration, "
+            "and provenance cannot establish facts not present in fresh primary observations."
+        ),
     }
 
 

@@ -22,8 +22,13 @@ from backend.civitas.mission_models import (
     PromoteSpecialistRequest,
     ProposalConfigureRequest,
     ProposalDecisionRequest,
+    AgentStandingSummary,
+    CapabilityHistoryEntry,
+    InjectFaultRequest as MissionInjectFaultRequest,
     RefuseAssignmentRequest,
+    ReviewAssignmentRequest,
     SpecialistProposal,
+    SubmitAssignmentWorkRequest,
     TemporarySpecialistMeta,
     UpdatePlanPreviewRequest,
 )
@@ -718,6 +723,71 @@ def create_app(db_path: str | None = None) -> FastAPI:
             return missions.promote_specialist(mission_id, agent_id, req)
         except CivitasNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get(
+        "/api/civitas/workspaces/{workspace_id}/capability-history",
+        response_model=list[CapabilityHistoryEntry],
+    )
+    def list_workspace_capability_history(
+        workspace_id: str,
+        agent_id: str | None = None,
+        mission_id: str | None = None,
+    ) -> list[CapabilityHistoryEntry]:
+        return missions.list_capability_history(
+            workspace_id, agent_id=agent_id, mission_id=mission_id
+        )
+
+    @app.get(
+        "/api/civitas/workspaces/{workspace_id}/standings",
+        response_model=list[AgentStandingSummary],
+    )
+    def list_workspace_standings(workspace_id: str) -> list[AgentStandingSummary]:
+        return missions.list_workspace_standings(workspace_id)
+
+    @app.post("/api/civitas/missions/{mission_id}/assignments/{assignment_id}/submit")
+    def submit_mission_assignment_work(
+        mission_id: str, assignment_id: str, req: SubmitAssignmentWorkRequest
+    ) -> dict[str, Any]:
+        try:
+            return missions.accept_assignment_submission(mission_id, assignment_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/assignments/{assignment_id}/review")
+    def review_mission_assignment(
+        mission_id: str, assignment_id: str, req: ReviewAssignmentRequest
+    ) -> dict[str, Any]:
+        try:
+            return missions.review_assignment(mission_id, assignment_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/civitas/missions/{mission_id}/assignments/{assignment_id}/inject-fault")
+    def inject_mission_controlled_fault(
+        mission_id: str, assignment_id: str, req: MissionInjectFaultRequest
+    ) -> dict[str, Any]:
+        try:
+            return missions.inject_controlled_fault(mission_id, assignment_id, req)
+        except CivitasNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except CivitasAuthorizationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except CivitasConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CivitasError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/ai/status", response_model=AIRuntimeStatus)
     def ai_status() -> AIRuntimeStatus:

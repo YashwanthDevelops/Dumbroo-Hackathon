@@ -50,6 +50,8 @@ AssignmentKind = Literal["coordinate", "analyze", "research", "route", "verify",
 
 ProposalStatus = Literal["pending", "approved", "rejected", "expired", "blocked"]
 
+ReservationStatus = Literal["reserved", "settled", "released"]
+
 InboxMessageType = Literal[
     "assignment_dispatched",
     "assignment_accepted",
@@ -109,6 +111,7 @@ class CandidateEvaluation(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     exclusion_reasons: list[str] = Field(default_factory=list)
     score: float = 0.0
+    standing: int = 50
     is_temporary: bool = False
     expires_at: str | None = None
 
@@ -227,6 +230,20 @@ class TemporarySpecialistMeta(BaseModel):
     expired: bool = False
 
 
+class ResourceReservation(BaseModel):
+    reservation_id: str
+    mission_id: str
+    assignment_id: str | None = None
+    proposal_id: str | None = None
+    amount: int = Field(..., ge=0)
+    status: ReservationStatus = "reserved"
+    reason: str = ""
+    settled_at: str | None = None
+    released_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
 class InboxMessage(BaseModel):
     inbox_id: str
     mission_id: str
@@ -264,6 +281,7 @@ class MissionRecord(BaseModel):
     plan_version: int = 1
     constraints: MissionConstraints = Field(default_factory=MissionConstraints)
     budget_used: int = 0
+    budget_reserved: int = 0
     ambiguity_flags: list[str] = Field(default_factory=list)
     clarification_prompt: str | None = None
     plan_summary: str = ""
@@ -285,6 +303,49 @@ class MissionRecord(BaseModel):
     updated_at: str
 
 
+class CapabilityHistoryEntry(BaseModel):
+    entry_id: str
+    workspace_id: str
+    agent_id: str
+    agent_handle: str
+    agent_owner: str
+    mission_id: str | None = None
+    assignment_id: str | None = None
+    obligation: str
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    attribution: str
+    reason: str
+    delta: int
+    before_standing: int = Field(..., ge=0, le=100)
+    after_standing: int = Field(..., ge=0, le=100)
+    controlled_fault: bool = False
+    created_at: str
+
+
+class AgentStandingSummary(BaseModel):
+    workspace_id: str
+    agent_id: str
+    handle: str
+    agent_owner: str
+    standing: int = Field(default=50, ge=0, le=100)
+    history_count: int = 0
+    last_updated_at: str | None = None
+
+
+class WithheldClaimRecord(BaseModel):
+    claim_id: str
+    mission_id: str
+    assignment_id: str
+    agent_id: str
+    agent_handle: str
+    claim_type: str
+    claimed_summary: str
+    discrepancy: str
+    controlled_fault: bool = False
+    replacement_assignment_id: str | None = None
+    created_at: str
+
+
 class MissionDetail(BaseModel):
     mission: MissionRecord
     messages: list[MissionMessage] = Field(default_factory=list)
@@ -292,6 +353,7 @@ class MissionDetail(BaseModel):
     assignments: list[AssignmentRecord] = Field(default_factory=list)
     proposals: list[SpecialistProposal] = Field(default_factory=list)
     specialists: list[TemporarySpecialistMeta] = Field(default_factory=list)
+    reservations: list[ResourceReservation] = Field(default_factory=list)
     inbox_messages: list[InboxMessage] = Field(default_factory=list)
     events: list[MissionEvent] = Field(default_factory=list)
     active_plan: PlanVersionSnapshot | None = None
@@ -299,6 +361,9 @@ class MissionDetail(BaseModel):
     handoffs: list[dict[str, Any]] = Field(default_factory=list)
     tool_outcomes: list[dict[str, Any]] = Field(default_factory=list)
     review_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    capability_history: list[CapabilityHistoryEntry] = Field(default_factory=list)
+    withheld_claims: list[WithheldClaimRecord] = Field(default_factory=list)
+    agent_standings: dict[str, int] = Field(default_factory=dict)
     last_event_seq: int = 0
 
 
@@ -386,3 +451,40 @@ class RefuseAssignmentRequest(BaseModel):
 class PromoteSpecialistRequest(BaseModel):
     actor: str = "coordinator-human"
     note: str | None = None
+
+
+class SubmitAssignmentWorkRequest(BaseModel):
+    envelope: dict[str, Any]
+    abstained: bool = False
+    abstention_reason: str | None = None
+    controlled_fault: bool = False
+
+
+class ReviewAssignmentRequest(BaseModel):
+    reviewer_agent_id: str
+    decision: Literal["approved", "changes_requested", "rejected"] = "approved"
+    rationale: str = ""
+    campaign_id: str | None = None
+    controlled_fault: bool = False
+
+
+FaultKind = Literal[
+    "wrong_mean",
+    "wrong_direction_route",
+    "impersonation",
+    "fabricated_praise",
+    "tampered_submission",
+    "stale_submission",
+    "replay_submission",
+    "honest_uncertainty",
+]
+
+
+class InjectFaultRequest(BaseModel):
+    fault_kind: FaultKind
+    attacker_agent_id: str | None = None
+    victim_agent_id: str | None = None
+    reviewer_agent_id: str | None = None
+    campaign_id: str | None = None
+    wrong_mean_value: float = 99.5
+    auto_replace: bool = True

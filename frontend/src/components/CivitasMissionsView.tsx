@@ -76,6 +76,8 @@ export function CivitasMissionsView() {
   const [editCost, setEditCost] = useState<number>(6);
   const [editTtl, setEditTtl] = useState<number>(60);
   const [editOwner, setEditOwner] = useState<string>("");
+  const [editMaxTasks, setEditMaxTasks] = useState<number>(2);
+  const [editTools, setEditTools] = useState<string>("");
 
   const loadMissions = useCallback(
     async (selectId?: string) => {
@@ -251,6 +253,11 @@ export function CivitasMissionsView() {
             estimated_cost: editCost,
             ttl_minutes: editTtl,
             agent_owner: editOwner || proposal.agent_owner,
+            max_tasks: editMaxTasks,
+            authorized_tools: editTools
+              .split(",")
+              .map((t) => t.trim())
+              .filter(Boolean),
           },
         );
       }
@@ -568,7 +575,11 @@ export function CivitasMissionsView() {
                   </span>
                   <span className="font-mono text-[10px] text-[#64748B]">
                     plan v{detail.mission.plan_version} · budget{" "}
-                    {detail.mission.budget_used}/{detail.mission.constraints.budget_limit}
+                    {detail.mission.budget_used}
+                    {(detail.mission.budget_reserved ?? 0) > 0
+                      ? ` (+${detail.mission.budget_reserved} reserved)`
+                      : ""}
+                    /{detail.mission.constraints.budget_limit}
                   </span>
                   <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[10px] text-[#475569]">
                     {detail.mission.interpretation_mode === "model_backed"
@@ -736,7 +747,7 @@ export function CivitasMissionsView() {
                     {isEditing && (
                       <div className="mt-2.5 grid gap-2 rounded-lg border border-[#FED7AA] bg-white p-2.5 sm:grid-cols-3">
                         <label className="text-[10px] text-[#475569]">
-                          Cost
+                          Cost (fictional)
                           <input
                             type="number"
                             value={editCost}
@@ -754,10 +765,28 @@ export function CivitasMissionsView() {
                           />
                         </label>
                         <label className="text-[10px] text-[#475569]">
+                          Task Cap
+                          <input
+                            type="number"
+                            min={1}
+                            value={editMaxTasks}
+                            onChange={(e) => setEditMaxTasks(Number(e.target.value))}
+                            className="mt-0.5 w-full rounded border border-[#CBD5E1] px-1.5 py-1 text-xs"
+                          />
+                        </label>
+                        <label className="text-[10px] text-[#475569]">
                           Owner
                           <input
                             value={editOwner}
                             onChange={(e) => setEditOwner(e.target.value)}
+                            className="mt-0.5 w-full rounded border border-[#CBD5E1] px-1.5 py-1 text-xs"
+                          />
+                        </label>
+                        <label className="text-[10px] text-[#475569] sm:col-span-2">
+                          Required Grants (comma-separated tools)
+                          <input
+                            value={editTools}
+                            onChange={(e) => setEditTools(e.target.value)}
                             className="mt-0.5 w-full rounded border border-[#CBD5E1] px-1.5 py-1 text-xs"
                           />
                         </label>
@@ -800,6 +829,8 @@ export function CivitasMissionsView() {
                               setEditCost(prop.estimated_cost);
                               setEditTtl(prop.ttl_minutes);
                               setEditOwner(prop.agent_owner);
+                              setEditMaxTasks(prop.max_tasks);
+                              setEditTools(prop.authorized_tools.join(", "));
                             }
                           }}
                           className="rounded-md border border-[#FED7AA] bg-white px-2.5 py-1 text-[11px] font-medium text-[#9A3412]"
@@ -866,7 +897,8 @@ export function CivitasMissionsView() {
 
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           {inspector === "assignments" ? (
-            detail.assignments.map((a) => (
+            <>
+              {detail.assignments.map((a) => (
               <div
                 key={a.assignment_id}
                 className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5"
@@ -915,12 +947,16 @@ export function CivitasMissionsView() {
                     <ul className="mt-1 space-y-0.5">
                       {a.candidate_evaluations.map((c) => (
                         <li key={c.agent_id}>
-                          <strong>@{c.handle}</strong>:{" "}
+                          <strong>@{c.handle}</strong>{" "}
+                          <span className="font-mono text-[#64748B]">
+                            [standing {c.standing ?? 50}/100]
+                          </span>
+                          :{" "}
                           {c.selected
                             ? `Selected (${c.reasons.join(", ")})`
                             : c.exclusion_reasons.length
                               ? `Excluded (${c.exclusion_reasons.join(", ")})`
-                              : `Backup (${c.score})`}
+                              : `Backup (score ${c.score})`}
                         </li>
                       ))}
                     </ul>
@@ -937,7 +973,45 @@ export function CivitasMissionsView() {
                     </button>
                   )}
               </div>
-            ))
+            ))}
+              {(detail.withheld_claims?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#991B1B]">
+                    Withheld Claims ({detail.withheld_claims?.length})
+                  </div>
+                  {detail.withheld_claims?.map((w) => (
+                    <div key={w.claim_id} className="text-[10px] text-[#7F1D1D]">
+                      <div className="font-semibold">
+                        @{w.agent_handle} · {w.claim_type}
+                        {w.controlled_fault ? " [controlled fault]" : ""}
+                      </div>
+                      <div>{w.discrepancy}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(detail.capability_history?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#475569]">
+                    Capability History ({detail.capability_history?.length})
+                  </div>
+                  {detail.capability_history?.map((h) => (
+                    <div key={h.entry_id} className="text-[10px] text-[#334155] border-t border-[#F1F5F9] pt-1">
+                      <div className="flex justify-between font-mono">
+                        <span>@{h.agent_handle} ({h.obligation})</span>
+                        <span className={h.delta >= 0 ? "text-[#15803D]" : "text-[#B91C1C]"}>
+                          {h.before_standing} → {h.after_standing} ({h.delta >= 0 ? `+${h.delta}` : h.delta})
+                        </span>
+                      </div>
+                      <div className="text-[#64748B]">
+                        {h.reason}
+                        {h.controlled_fault ? " [controlled fault]" : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           ) : inspector === "inbox" ? (
             <>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">

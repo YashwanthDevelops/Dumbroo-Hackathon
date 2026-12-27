@@ -11,6 +11,7 @@ from typing import Any
 from backend.civitas.mission_models import (
     AssignmentRecord,
     CandidateEvaluation,
+    CapabilityHistoryEntry,
     InboxMessage,
     MissionAttachment,
     MissionConstraints,
@@ -18,8 +19,10 @@ from backend.civitas.mission_models import (
     MissionMessage,
     MissionRecord,
     PlanVersionSnapshot,
+    ResourceReservation,
     SpecialistProposal,
     TemporarySpecialistMeta,
+    WithheldClaimRecord,
 )
 
 
@@ -228,6 +231,72 @@ class CivitasMissionStore:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS civitas_capability_history (
+                entry_id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_handle TEXT NOT NULL,
+                agent_owner TEXT NOT NULL,
+                mission_id TEXT,
+                assignment_id TEXT,
+                obligation TEXT NOT NULL,
+                evidence_json TEXT NOT NULL DEFAULT '{}',
+                attribution TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                delta INTEGER NOT NULL,
+                before_standing INTEGER NOT NULL,
+                after_standing INTEGER NOT NULL,
+                controlled_fault INTEGER NOT NULL DEFAULT 0,
+                idempotency_key TEXT UNIQUE,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS civitas_withheld_claims (
+                claim_id TEXT PRIMARY KEY,
+                mission_id TEXT NOT NULL,
+                assignment_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_handle TEXT NOT NULL,
+                claim_type TEXT NOT NULL,
+                claimed_summary TEXT NOT NULL,
+                discrepancy TEXT NOT NULL,
+                controlled_fault INTEGER NOT NULL DEFAULT 0,
+                replacement_assignment_id TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (mission_id) REFERENCES civitas_missions(mission_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS civitas_submission_nonces (
+                nonce_key TEXT PRIMARY KEY,
+                mission_id TEXT NOT NULL,
+                assignment_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_capability_history_workspace_agent
+                ON civitas_capability_history(workspace_id, agent_id, created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_withheld_claims_mission
+                ON civitas_withheld_claims(mission_id, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS civitas_mission_reservations (
+                reservation_id TEXT PRIMARY KEY,
+                mission_id TEXT NOT NULL,
+                assignment_id TEXT,
+                proposal_id TEXT,
+                amount INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'reserved',
+                reason TEXT NOT NULL DEFAULT '',
+                settled_at TEXT,
+                released_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (mission_id) REFERENCES civitas_missions(mission_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mission_reservations
+                ON civitas_mission_reservations(mission_id, status);
+
             CREATE INDEX IF NOT EXISTS idx_missions_workspace
                 ON civitas_missions(workspace_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_mission_assignments
@@ -265,6 +334,10 @@ class CivitasMissionStore:
             self._conn.execute(
                 "ALTER TABLE civitas_missions ADD COLUMN requires_mode_switch_confirmation INTEGER NOT NULL DEFAULT 0"
             )
+        if "budget_reserved" not in columns:
+            self._conn.execute(
+                "ALTER TABLE civitas_missions ADD COLUMN budget_reserved INTEGER NOT NULL DEFAULT 0"
+            )
         prop_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(civitas_mission_proposals)")
         }
@@ -289,6 +362,7 @@ class CivitasMissionStore:
             plan_version=int(row["plan_version"]),
             constraints=MissionConstraints.model_validate_json(row["constraints_json"]),
             budget_used=int(row["budget_used"]),
+            budget_reserved=int(row["budget_reserved"]) if "budget_reserved" in row.keys() else 0,
             ambiguity_flags=json.loads(row["ambiguity_flags_json"]),
             clarification_prompt=row["clarification_prompt"],
             plan_summary=row["plan_summary"],
@@ -319,7 +393,7 @@ class CivitasMissionStore:
             """
             INSERT INTO civitas_missions (
                 mission_id, workspace_id, title, objective, input_mode, status,
-                plan_version, constraints_json, budget_used, ambiguity_flags_json,
+                plan_version, constraints_json, budget_used, budget_reserved, ambiguity_flags_json,
                 clarification_prompt, plan_summary, plan_versions_json, final_synthesis,
                 last_checkpoint_seq, recovery_needed, cycles_used, created_by,
                 branch_of_mission_id, excluded_agent_ids_json,
@@ -327,7 +401,7 @@ class CivitasMissionStore:
                 interpretation_model, interpretation_error, requires_mode_switch_confirmation,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(mission_id) DO UPDATE SET
                 title = excluded.title,
                 objective = excluded.objective,
@@ -335,6 +409,7 @@ class CivitasMissionStore:
                 plan_version = excluded.plan_version,
                 constraints_json = excluded.constraints_json,
                 budget_used = excluded.budget_used,
+                budget_reserved = excluded.budget_reserved,
                 ambiguity_flags_json = excluded.ambiguity_flags_json,
                 clarification_prompt = excluded.clarification_prompt,
                 plan_summary = excluded.plan_summary,
@@ -364,6 +439,7 @@ class CivitasMissionStore:
                 m.plan_version,
                 m.constraints.model_dump_json(),
                 m.budget_used,
+                m.budget_reserved,
                 json.dumps(m.ambiguity_flags),
                 m.clarification_prompt,
                 m.plan_summary,
@@ -1014,6 +1090,309 @@ class CivitasMissionStore:
             (idempotency_key, action, mission_id, result_ref, _utc_now()),
         )
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Resource Reservations
+    # ------------------------------------------------------------------
+    @_serialized
+    def save_reservation(self, r: ResourceReservation) -> ResourceReservation:
+        self._conn.execute(
+            """
+            INSERT INTO civitas_mission_reservations (
+                reservation_id, mission_id, assignment_id, proposal_id,
+                amount, status, reason, settled_at, released_at, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(reservation_id) DO UPDATE SET
+                amount = excluded.amount,
+                status = excluded.status,
+                reason = excluded.reason,
+                settled_at = excluded.settled_at,
+                released_at = excluded.released_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                r.reservation_id,
+                r.mission_id,
+                r.assignment_id,
+                r.proposal_id,
+                r.amount,
+                r.status,
+                r.reason,
+                r.settled_at,
+                r.released_at,
+                r.created_at,
+                r.updated_at,
+            ),
+        )
+        self._conn.commit()
+        return r
+
+    @_serialized
+    def _row_to_reservation(self, row: sqlite3.Row) -> ResourceReservation:
+        return ResourceReservation(
+            reservation_id=row["reservation_id"],
+            mission_id=row["mission_id"],
+            assignment_id=row["assignment_id"],
+            proposal_id=row["proposal_id"],
+            amount=int(row["amount"]),
+            status=row["status"],
+            reason=row["reason"] or "",
+            settled_at=row["settled_at"],
+            released_at=row["released_at"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @_serialized
+    def get_reservation(self, reservation_id: str) -> ResourceReservation | None:
+        row = self._conn.execute(
+            "SELECT * FROM civitas_mission_reservations WHERE reservation_id = ?",
+            (reservation_id,),
+        ).fetchone()
+        return self._row_to_reservation(row) if row is not None else None
+
+    @_serialized
+    def list_reservations(self, mission_id: str) -> list[ResourceReservation]:
+        rows = self._conn.execute(
+            "SELECT * FROM civitas_mission_reservations WHERE mission_id = ? ORDER BY created_at ASC",
+            (mission_id,),
+        ).fetchall()
+        return [self._row_to_reservation(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Capability History, Standing (0-100), Withheld Claims & Replay Nonces
+    # ------------------------------------------------------------------
+    @_serialized
+    def get_agent_standing(self, workspace_id: str, agent_id: str) -> int:
+        row = self._conn.execute(
+            """
+            SELECT after_standing FROM civitas_capability_history
+            WHERE workspace_id = ? AND agent_id = ?
+            ORDER BY rowid DESC LIMIT 1
+            """,
+            (workspace_id, agent_id),
+        ).fetchone()
+        if row is None:
+            return 50
+        return max(0, min(100, int(row["after_standing"])))
+
+    @_serialized
+    def list_workspace_standings(self, workspace_id: str) -> dict[str, int]:
+        rows = self._conn.execute(
+            """
+            SELECT agent_id, after_standing
+            FROM civitas_capability_history
+            WHERE workspace_id = ?
+            ORDER BY rowid ASC
+            """,
+            (workspace_id,),
+        ).fetchall()
+        standings: dict[str, int] = {}
+        for r in rows:
+            standings[r["agent_id"]] = max(0, min(100, int(r["after_standing"])))
+        return standings
+
+    @_serialized
+    def append_capability_history(
+        self,
+        *,
+        entry_id: str,
+        workspace_id: str,
+        agent_id: str,
+        agent_handle: str,
+        agent_owner: str,
+        mission_id: str | None,
+        assignment_id: str | None,
+        obligation: str,
+        evidence: dict[str, Any],
+        attribution: str,
+        reason: str,
+        delta: int,
+        controlled_fault: bool = False,
+        idempotency_key: str | None = None,
+    ) -> tuple[CapabilityHistoryEntry, bool]:
+        if idempotency_key:
+            existing = self._conn.execute(
+                "SELECT * FROM civitas_capability_history WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                return (self._row_to_capability_entry(existing), False)
+
+        before = self.get_agent_standing(workspace_id, agent_id)
+        after = max(0, min(100, before + int(delta)))
+        now = _utc_now()
+        self._conn.execute(
+            """
+            INSERT INTO civitas_capability_history (
+                entry_id, workspace_id, agent_id, agent_handle, agent_owner,
+                mission_id, assignment_id, obligation, evidence_json, attribution,
+                reason, delta, before_standing, after_standing, controlled_fault,
+                idempotency_key, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry_id,
+                workspace_id,
+                agent_id,
+                agent_handle,
+                agent_owner,
+                mission_id,
+                assignment_id,
+                obligation,
+                json.dumps(evidence),
+                attribution,
+                reason,
+                int(delta),
+                before,
+                after,
+                int(controlled_fault),
+                idempotency_key,
+                now,
+            ),
+        )
+        self._conn.commit()
+        return (
+            CapabilityHistoryEntry(
+                entry_id=entry_id,
+                workspace_id=workspace_id,
+                agent_id=agent_id,
+                agent_handle=agent_handle,
+                agent_owner=agent_owner,
+                mission_id=mission_id,
+                assignment_id=assignment_id,
+                obligation=obligation,
+                evidence=evidence,
+                attribution=attribution,
+                reason=reason,
+                delta=int(delta),
+                before_standing=before,
+                after_standing=after,
+                controlled_fault=controlled_fault,
+                created_at=now,
+            ),
+            True,
+        )
+
+    def _row_to_capability_entry(self, row: sqlite3.Row) -> CapabilityHistoryEntry:
+        return CapabilityHistoryEntry(
+            entry_id=row["entry_id"],
+            workspace_id=row["workspace_id"],
+            agent_id=row["agent_id"],
+            agent_handle=row["agent_handle"],
+            agent_owner=row["agent_owner"],
+            mission_id=row["mission_id"],
+            assignment_id=row["assignment_id"],
+            obligation=row["obligation"],
+            evidence=json.loads(row["evidence_json"]),
+            attribution=row["attribution"],
+            reason=row["reason"],
+            delta=int(row["delta"]),
+            before_standing=int(row["before_standing"]),
+            after_standing=int(row["after_standing"]),
+            controlled_fault=bool(row["controlled_fault"]),
+            created_at=row["created_at"],
+        )
+
+    @_serialized
+    def list_capability_history(
+        self,
+        workspace_id: str,
+        *,
+        agent_id: str | None = None,
+        mission_id: str | None = None,
+    ) -> list[CapabilityHistoryEntry]:
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if agent_id:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
+        if mission_id:
+            clauses.append("mission_id = ?")
+            params.append(mission_id)
+        sql = f"SELECT * FROM civitas_capability_history WHERE {' AND '.join(clauses)} ORDER BY rowid ASC"
+        rows = self._conn.execute(sql, params).fetchall()
+        return [self._row_to_capability_entry(r) for r in rows]
+
+    @_serialized
+    def save_withheld_claim(self, claim: WithheldClaimRecord) -> WithheldClaimRecord:
+        self._conn.execute(
+            """
+            INSERT INTO civitas_withheld_claims (
+                claim_id, mission_id, assignment_id, agent_id, agent_handle,
+                claim_type, claimed_summary, discrepancy, controlled_fault,
+                replacement_assignment_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(claim_id) DO UPDATE SET
+                replacement_assignment_id = excluded.replacement_assignment_id
+            """,
+            (
+                claim.claim_id,
+                claim.mission_id,
+                claim.assignment_id,
+                claim.agent_id,
+                claim.agent_handle,
+                claim.claim_type,
+                claim.claimed_summary,
+                claim.discrepancy,
+                int(claim.controlled_fault),
+                claim.replacement_assignment_id,
+                claim.created_at,
+            ),
+        )
+        self._conn.commit()
+        return claim
+
+    @_serialized
+    def list_withheld_claims(self, mission_id: str) -> list[WithheldClaimRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM civitas_withheld_claims WHERE mission_id = ? ORDER BY rowid ASC",
+            (mission_id,),
+        ).fetchall()
+        return [
+            WithheldClaimRecord(
+                claim_id=r["claim_id"],
+                mission_id=r["mission_id"],
+                assignment_id=r["assignment_id"],
+                agent_id=r["agent_id"],
+                agent_handle=r["agent_handle"],
+                claim_type=r["claim_type"],
+                claimed_summary=r["claimed_summary"],
+                discrepancy=r["discrepancy"],
+                controlled_fault=bool(r["controlled_fault"]),
+                replacement_assignment_id=r["replacement_assignment_id"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    @_serialized
+    def record_submission_nonce(
+        self,
+        mission_id: str,
+        assignment_id: str,
+        nonce: str,
+        message_id: str,
+    ) -> bool:
+        nonce_key = f"{mission_id}:{assignment_id}:{nonce}"
+        existing = self._conn.execute(
+            "SELECT 1 FROM civitas_submission_nonces WHERE nonce_key = ?",
+            (nonce_key,),
+        ).fetchone()
+        if existing is not None:
+            return False
+        self._conn.execute(
+            """
+            INSERT INTO civitas_submission_nonces (nonce_key, mission_id, assignment_id, message_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (nonce_key, mission_id, assignment_id, message_id, _utc_now()),
+        )
+        self._conn.commit()
+        return True
 
     @_serialized
     def close(self) -> None:

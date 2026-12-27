@@ -428,6 +428,7 @@ export interface CandidateEvaluation {
   reasons: string[];
   exclusion_reasons: string[];
   score: number;
+  standing?: number;
   is_temporary: boolean;
   expires_at: string | null;
 }
@@ -586,6 +587,7 @@ export interface MissionRecord {
   plan_version: number;
   constraints: MissionConstraints;
   budget_used: number;
+  budget_reserved?: number;
   ambiguity_flags: string[];
   clarification_prompt: string | null;
   plan_summary: string;
@@ -605,6 +607,39 @@ export interface MissionRecord {
   updated_at: string;
 }
 
+export interface CapabilityHistoryEntry {
+  entry_id: string;
+  workspace_id: string;
+  agent_id: string;
+  agent_handle: string;
+  agent_owner: string;
+  mission_id: string | null;
+  assignment_id: string | null;
+  obligation: string;
+  evidence: Record<string, unknown>;
+  attribution: string;
+  reason: string;
+  delta: number;
+  before_standing: number;
+  after_standing: number;
+  controlled_fault: boolean;
+  created_at: string;
+}
+
+export interface WithheldClaimRecord {
+  claim_id: string;
+  mission_id: string;
+  assignment_id: string;
+  agent_id: string;
+  agent_handle: string;
+  claim_type: string;
+  claimed_summary: string;
+  discrepancy: string;
+  controlled_fault: boolean;
+  replacement_assignment_id: string | null;
+  created_at: string;
+}
+
 export interface MissionDetail {
   mission: MissionRecord;
   messages: MissionMessage[];
@@ -612,6 +647,22 @@ export interface MissionDetail {
   assignments: AssignmentRecord[];
   proposals: SpecialistProposal[];
   specialists: TemporarySpecialistMeta[];
+  capability_history?: CapabilityHistoryEntry[];
+  withheld_claims?: WithheldClaimRecord[];
+  agent_standings?: Record<string, number>;
+  reservations?: Array<{
+    reservation_id: string;
+    mission_id: string;
+    assignment_id: string | null;
+    proposal_id: string | null;
+    amount: number;
+    status: "reserved" | "settled" | "released";
+    reason: string;
+    settled_at: string | null;
+    released_at: string | null;
+    created_at: string;
+    updated_at: string;
+  }>;
   inbox_messages: InboxMessage[];
   events: MissionEvent[];
 }
