@@ -1,0 +1,20 @@
+.workspace {
+  background: url("./art/hero-bg.webp") center / cover;
+  padding: clamp(22px, 5vw, 80px) 5%;
+  border-radius: 24px;
+  margin: 0 auto 5rem;
+  width: min(96%, 1540px);
+}
+.workspace a {
+  display: block;
+  max-width: 1160px;
+  margin: auto;
+  border-radius: clamp(6px, 1vw, 16px);
+  overflow: hidden;
+  box-shadow: 0 20px 54px #151d3945;
+}
+.workspace img { display: block; width: 100%; height: auto; }
+.hero .actions { flex-wrap: wrap; justify-content: center; }
+.hero .actions .os { width: 20px; height: 20px; }
+
+.home .hero { padding-bottom: clamp(40px, 5vw, 80px); }

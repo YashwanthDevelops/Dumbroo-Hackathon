@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "build:combined": "npm run build && node combined.mjs",
     "qa:visual": "node e2e/visual-qa.mjs"
   },
   "dependencies": {

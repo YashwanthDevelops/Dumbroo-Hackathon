@@ -116,35 +116,6 @@ if (bill) {
   });
 }
 
-// the hero download is the file for this computer, a plain link that starts at once; the arrow lists every other build.
-// on a phone, where a computer's installer goes nowhere, it is this phone's app, and the arrow offers the other phone and
-// sending the computer link
-const dl = $('[data-dl]');
-if (dl) {
-  const more = $('.split-more', dl), menu = $('.dl-menu', dl), main = $('.split-main', dl);
-  // site.js (loaded after this file) finds the build
-  addEventListener('DOMContentLoaded', async () => {
-    const key = null; // keep GitHub quick-start link
-    if (key === 'phone') {
-      const app = $(`[data-key="${/android/i.test(navigator.userAgent) ? 'android' : 'ios'}"]`, menu);
-      for (const li of menu.children) li.hidden = !li.hasAttribute('data-phone') || li.contains(app);
-      main.href = app.href; main.dataset.duskPlatform = app.dataset.duskPlatform;
-      main.toggleAttribute('download', app.hasAttribute('download'));
-      $('.dl-os', dl).replaceChildren($('.os', app).cloneNode(true));
-      $('.dl-label', dl).textContent = 'get the app';
-      return;
-    }
-    const item = key && $(`[data-key="${key}"]`, menu);
-    if (!item) return;
-    main.href = item.href;
-    $('.dl-os', dl).replaceChildren($('.os', item).cloneNode(true));
-  });
-  const open = (on) => { menu.hidden = !on; more.setAttribute('aria-expanded', on); };
-  more.addEventListener('click', () => open(menu.hidden));
-  document.addEventListener('click', (e) => { if (!dl.contains(e.target)) open(false); });
-  dl.addEventListener('keydown', (e) => { if (e.key === 'Escape') { open(false); more.focus(); } });
-}
-
 // a dashed arrow swoops from the pointer into the closing download button whenever you are near it. every point is on a
 // spring, so the curve follows the pointer with a little lag and settles instead of snapping
 const cta = $('.end .btn.dark');
@@ -200,38 +171,6 @@ if (cta && fine && !still) {
   document.addEventListener('pointerleave', () => { mx = -1; go(); });
 }
 
-// only when someone switches to another tab or app while the page stays open: never on a link, a download, a redirect
-// or leaving, so a click-out in the last 1.5 s or a pagehide keeps the real title
-const title = document.title;
-const MISS = [
-  'scout found a primary source', 'verifier checked 87.5% mean', 'attack lab passed 8/8 cases',
-  'your openbots team is waiting', '103 stale mirrors collapsed to 1', 'come back to mission control',
-];
-const _UNUSED_MISS = [
-  'the bots miss you', 'kitten is crying rn', 'ur bots are gossiping', 'come back bestie', 'pls 🥺 come back',
-  'kitten is not ok', 'u left them on read', 'who said u could leave', 'kitten put on a sad song',
-  'kitten is writing a breakup text', 'they rearranged the furniture', 'the bots ate ur snacks',
-  'not u ghosting the bots', 'u had one job. stay.', 'kitten is pretending to be fine',
-  'kitten is at the window 🪟', 'u forgot us already? 💔', 'the bots threw a party without u 🎉',
-  'kitten knocked ur cup over ☕', 'kitten is sitting on ur keyboard ⌨️', 'brb crying 😿',
-  'come back, it is snack time 🍿', 'kitten is loafing in protest 🍞', 'the bots are doing ur work rn 💼',
-  'one more tab? really? 👀', 'kitten left u a voice note 🎙️', 'the bots lit a candle for u 🕯️',
-];
-let away = 0, gone = false, last = -1;
-const leaving = () => { away = Date.now(); };
-document.addEventListener('click', (e) => { if (e.target.closest?.('a[href], [download]')) leaving(); }, true);
-addEventListener('beforeunload', leaving);
-addEventListener('pagehide', () => { gone = true; document.title = title; });
-addEventListener('pageshow', () => { gone = false; document.title = title; });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { document.title = title; return; }
-  if (gone || Date.now() - away < 1500) return;
-  let n = Math.floor(Math.random() * MISS.length);
-  if (n === last) n = (n + 1) % MISS.length;
-  document.title = MISS[last = n];
-});
-
-// the footer knows what time it is
 const dusk = $('[data-dusk]'), hour = new Date().getHours();
 if (dusk && hour >= 17 && hour < 20) dusk.textContent = "openbots is ready. your agents are waiting for a mission.";
 else if (dusk && hour < 5) dusk.textContent = "late session? openbots still runs keyless and offline.";
