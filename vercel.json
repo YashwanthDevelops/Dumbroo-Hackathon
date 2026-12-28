@@ -4,7 +4,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://civitas-three-witnesses.onrender.com/api/:path*"
+      "destination": "https://openbots.onrender.com/api/:path*"
     },
     {
       "source": "/app",

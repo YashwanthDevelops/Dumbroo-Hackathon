@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: civitas-three-witnesses
+    name: openbots
     runtime: docker
     plan: free
     healthCheckPath: /api/health
