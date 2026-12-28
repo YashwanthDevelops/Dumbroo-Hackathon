@@ -32,8 +32,10 @@ const modelKey = (model: PickerModel) =>
     ? `device:${model.name}`
     : `${model.provider}:${model.name}`;
 
+const modelLabel = (model: PickerModel) => model.origin === "gemini" ? "Gemini" : model.name;
+
 const badgeLabel = (model: PickerModel) => {
-  if (model.origin === "gemini") return "Gemini";
+  if (model.origin === "gemini") return "";
   if (model.origin === "device") return "Your device";
   if (model.origin === "server-local") return "Local";
   if (model.origin === "api") {
@@ -64,6 +66,7 @@ function fetchCatalog(localOllamaUrl: string, enableBrowserLocal: boolean): Prom
       for (const m of serverReport.models) {
         if (!m.available || /embed/i.test(m.name)) continue;
         if (m.provider === "gemini") {
+          if (available.some((item) => item.provider === "gemini")) continue;
           available.push({ provider: "gemini", name: m.name, origin: "gemini" });
         } else if (m.provider === "ollama") {
           available.push({
@@ -78,11 +81,11 @@ function fetchCatalog(localOllamaUrl: string, enableBrowserLocal: boolean): Prom
       }
 
       for (const p of serverReport.optional_providers) {
-        if (p.configured && p.provider !== "keyless" && !available.some((m) => m.provider === p.provider)) {
+        if (p.configured && p.provider !== "gemini" && p.provider !== "keyless" && !available.some((m) => m.provider === p.provider)) {
           available.push({
             provider: p.provider,
             name: p.default_model,
-            origin: p.provider === "gemini" ? "gemini" : "api",
+            origin: "api",
           });
         }
       }
@@ -106,9 +109,7 @@ function fetchCatalog(localOllamaUrl: string, enableBrowserLocal: boolean): Prom
       }
     }
 
-    // Prioritize Gemini default first, then other Gemini, other APIs, user device, server local
     const rank = (m: PickerModel): number => {
-      if (m.origin === "gemini" && m.name === "gemini-3.5-flash-lite") return 0;
       if (m.origin === "gemini") return 1;
       if (m.origin === "api") return 2;
       if (m.origin === "device") return 3;
@@ -158,9 +159,7 @@ export function useModelPicker() {
   }, [revision, localUrl, enableBrowserLocal]);
 
   const preference = preferences.modelProvider;
-  const geminiDefault =
-    models.find((m) => m.origin === "gemini" && m.name === "gemini-3.5-flash-lite") ??
-    models.find((m) => m.origin === "gemini");
+  const geminiDefault = models.find((m) => m.origin === "gemini");
 
   const explicitDeviceModel: PickerModel | undefined =
     preferences.modelId?.startsWith("device:")
@@ -186,7 +185,7 @@ export function useModelPicker() {
             (m) =>
               modelKey(m) === preferences.modelId ||
               `${m.provider}:${m.name}` === preferences.modelId,
-          ) ?? explicitDeviceModel
+          ) ?? (preferences.modelId.startsWith("gemini:") ? geminiDefault : explicitDeviceModel)
         : preference === "local"
           ? models.find((m) => m.provider === "ollama") ?? geminiDefault ?? models[0]
           : geminiDefault ?? models.find((m) => m.origin === "api") ?? models[0];
@@ -253,7 +252,7 @@ export function ModelPicker({ picker }: { picker: ReturnType<typeof useModelPick
           trigger.current?.focus();
         }}
       >
-        <span>{m.name}</span>
+        <span>{modelLabel(m)}</span>
         {badge && <small>{badge}</small>}
         {isSelected && <Check size={15} />}
       </button>
@@ -262,7 +261,7 @@ export function ModelPicker({ picker }: { picker: ReturnType<typeof useModelPick
 
   const matches = models.filter(
     (m) =>
-      m.name.toLowerCase().includes(query.trim().toLowerCase()) ||
+      modelLabel(m).toLowerCase().includes(query.trim().toLowerCase()) ||
       badgeLabel(m).toLowerCase().includes(query.trim().toLowerCase()),
   );
 
@@ -313,7 +312,7 @@ export function ModelPicker({ picker }: { picker: ReturnType<typeof useModelPick
         }}
       >
         <span>
-          {loading ? "Finding models..." : unavailable ? "Choose model" : model.name}
+          {loading ? "Finding models..." : unavailable ? "Choose model" : modelLabel(model)}
         </span>
         {!loading && !unavailable && badgeLabel(model) && (
           <small>{badgeLabel(model)}</small>

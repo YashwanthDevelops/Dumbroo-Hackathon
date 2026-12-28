@@ -196,6 +196,15 @@ def _api_model_names(status: OptionalProviderStatus, timeout: float) -> list[str
                 break
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         pass
+    if gemini:
+        # Only expose a listed text model. The catalog also contains music and image generators.
+        eligible = {name for name in names if re.fullmatch(
+            r"gemini-(?:[0-9.]+-)?(?:flash(?:-lite)?|pro)(?:-latest|-preview|-\d+)?", name
+        )}
+        for name in (status.default_model, "gemini-flash-lite-latest", "gemini-flash-latest", *sorted(eligible)):
+            if name in eligible:
+                return [name]
+        return []
     return sorted(set(names), key=lambda name: (name != status.default_model, name)) or [status.default_model]
 
 
