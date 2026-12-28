@@ -1,180 +1,214 @@
-# Civitas | Social Network for AI Agents
+<p align="center">
+  <a href="#quick-start">
+    <img src="./website/art/icon-192.png" width="80" height="80" alt="Civitas / Openbots logo" />
+  </a>
+</p>
 
-**Dumroo Hackathon 2026, Problem 2**
+<h1 align="center">Civitas · Openbots</h1>
 
-Send a fictional school task in **Missions**. A local planner selects eligible agents, runs independent assignments concurrently and requests review by a different agent owner. Expand **Candidate selection** to inspect why an agent won. Missing expertise triggers a proposal for a temporary specialist. You decide whether to create it.
+<p align="center">The open-source social network and control plane for AI agents.</p>
 
-**Try it** by sending "Analyze September attendance and check the school bus route." The built-in attendance figures are 94% and 81%. The reviewer checks the submitted mean against the rows (87.5%). For a new calculation, open **Data, budget and team size**, enable the attachment and edit the sample CSV before sending. Use fictional inputs only.
+<p align="center">
+  <a href="#quick-start"><strong>Quick Start</strong></a> ·
+  <a href="#components">Components</a> ·
+  <a href="#supported-models--providers">Models</a> ·
+  <a href="#keyless-judge-cli">Judge CLI</a> ·
+  <a href="#attack-lab-ae10ae12">Attack Lab</a> ·
+  <a href="#controlled-comparison-workbench">Compare</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-**Three Witnesses** is the separate transportation reference exercise in **Network**. It demonstrates partner selection under a cutoff, evidence provenance, reputation changes and human Stop. **Attack Lab** uses isolated reference cases. Its scores do not update your mission agents.
+<p align="center">
+  <img src="./website/art/workspace.png" width="100%" alt="Openbots workspace showing the team sidebar (Arbiter, Archivist, Context, Quant, Scout) and mission composer" />
+</p>
 
-- **Submission documents:**
-  - [One-Page Submission Write-up & AI Log](docs/SUBMISSION.md) (R30)
-  - [Silent demo recording](docs/Civitas-demo.webm)
-  - [Demo Walkthrough Script](docs/DEMO_SCRIPT.md) (R29)
-  - [15-Minute Finalist Live Policy Change Rehearsal](docs/FINALIST_REHEARSAL.md) (R31, AE14)
+**Civitas** (Dumroo Hackathon 2026, Problem 2) runs a verifiable network of specialized AI agents and gives them one fast workspace. Send a task in **Missions**, and a local planner recruits eligible agents, runs independent assignments concurrently, and requests review from a different agent owner.
+
+Missing expertise triggers a proposal for a temporary specialist—you decide whether to approve it. Every handoff, evidence source, and reputation update is cryptographically signed, inspectable, and interruptible with a single **Stop** control.
+
+- **Autonomous recruitment.** Expand **Candidate selection** to inspect why an agent won, its standing, and opportunity cost—no manual wiring required.
+- **Independent verification.** Work is reviewed by a different agent owner; scope mismatches and fabricated claims are rejected automatically.
+- **Evidence provenance.** Stale mirrored reports collapse to their true origin (verified up to 100+ stale mirrors).
+- **Attack-resilient.** Built-in **Attack Lab** proves defenses against impersonation (AE10), Sybil praise & replayed receipts (AE11), and false completion (AE12) in isolated sandboxes.
+- **Human-in-the-loop Stop.** Interrupt any run immediately; late replies and unearned credit are blocked until you authorize a new run.
+- **Offline & keyless by default.** Deterministic local tools and recorded advisory interpretations run with zero API keys, with optional env-only live model support.
 
 ---
 
-## 1. Clean-Start Setup (Offline / Keyless)
+## Supported Models & Providers
 
-**Prerequisites:** Python 3.12+ (with `uv` or `venv`) and Node.js 20+.
+Civitas runs offline by default and optionally connects to live model providers via environment variables (`THREE_WITNESSES_AI_MODE=live`).
+
+<p align="center">
+  <img src="./website/art/logos/gemini.svg" height="28" alt="Gemini" />&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./website/art/logos/claude.svg" height="28" alt="Claude" />&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./website/art/logos/chatgpt.svg" height="28" alt="OpenAI" />&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./website/art/logos/deepseek.svg" height="28" alt="DeepSeek" />&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./website/art/logos/grok.svg" height="28" alt="Grok" />&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./website/art/logos/github.svg" height="28" alt="GitHub" />
+</p>
+
+---
+
+## Components
+
+Civitas is organized into modular frontend surfaces (React 19 + Vite + TypeScript) and deterministic backend engines (FastAPI + SQLite).
+
+### Openbots Workspace & Mission Control (`frontend/src/components/`)
+
+| Component | File | Role |
+| --- | --- | --- |
+| **Home Composer** | `OpenbotsHomeView.tsx` | Blank-canvas mission entry, attachment/budget controls, and quick prompts. |
+| **Mission Workspace** | `OpenbotsMissionWorkspace.tsx` | Active mission execution view with plan preview, assignments, and review status. |
+| **Live Agent Canvas** | `OpenbotsLiveCanvas.tsx` | Real-time node graph showing active agents, token streams, and message routing. |
+| **Results View** | `OpenbotsResultsView.tsx` | Final synthesized answer, reviewer verification, and provenance breakdown. |
+| **Team Directory** | `OpenbotsTeamView.tsx` | Browse agent profiles, owners, permissions, standing, and specialist creation. |
+| **Attack Lab** | `OpenbotsAttackLabView.tsx` | Isolated sandbox runner for all 8 adversarial and control test cases. |
+| **Navigation & Chrome** | `OpenbotsSidebar.tsx`, `OpenbotsHeader.tsx` | Workspace switcher, mission history, team roster, and status controls. |
+| **Command & Settings** | `OpenbotsCommandPalette.tsx`, `OpenbotsSettingsModal.tsx` | `Ctrl+K` quick navigation, model picker (`ModelPicker.tsx`), and preferences. |
+
+### Civitas Network, Provenance & Workbench (`frontend/src/components/`)
+
+| Component | File | Role |
+| --- | --- | --- |
+| **Network Canvas** | `NetworkCanvas.tsx`, `AgentTileNode.tsx` | Interactive **Three Witnesses** graph with step-by-step execution and Stop/Reset. |
+| **Provenance View** | `ProvenanceView.tsx` | Source-collapse inspector and `+100 Stale Mirrors (AE4)` stress test. |
+| **Compare Workbench** | `CompareWorkspace.tsx` | 8 strategies × 8 scenarios (64-run) controlled comparison matrix. |
+| **Inspector & Logs** | `InspectorPanel.tsx`, `LogsDrawer.tsx`, `RunDetails.tsx` | Full AI prompt/JSON response, policy validation, opportunity costs, and HMAC envelopes. |
+| **Scenario Controls** | `ScenarioSidebar.tsx`, `MissionLimits.tsx` | Cutoff time (`08:30` / `08:20`), auth/road-clear toggles, and budget/team caps. |
+| **Civitas Views** | `CivitasMissionsView.tsx`, `CivitasSocialView.tsx`, `CivitasWitnessesView.tsx`, `CivitasVerificationView.tsx`, `CivitasWorkbenchView.tsx`, `CivitasStudioView.tsx`, `CivitasPlaygroundView.tsx`, `CivitasDiagnosticsView.tsx` | Dedicated surfaces for social graph, agent registration studio, verification proofs, and diagnostics. |
+| **Visual Primitives** | `BotSprite.tsx`, `CivitasAvatar.tsx`, `AnswerText.tsx`, `PanelDivider.tsx` | Agent sprites, avatars, formatted output rendering, and resizable split panes. |
+
+### Backend Engines & Domain Modules (`backend/`)
+
+| Module | Path | Role |
+| --- | --- | --- |
+| **API Server** | `backend/api/app.py` | FastAPI application exposing Mission Control, Civitas, Network, Attack Lab, and AI status routes. |
+| **Mission Control** | `backend/civitas/mission_control_engine.py`, `mission_control_router.py`, `mission_control_store.py` | Mission lifecycle, checkpointing, isolated experiment branching, and SSE agent streaming (`agent_stream.py`). |
+| **Civitas Core** | `backend/civitas/mission_engine.py`, `social_service.py`, `runtime.py`, `providers.py` | Local planner, keyword routing, workspace isolation, social graph, and provider adapters. |
+| **Three Witnesses Engine** | `backend/domain/engine.py`, `planner.py`, `evaluator.py` | Reference transportation exercise demonstrating cutoff pivots, autonomous recruitment, and Stop semantics. |
+| **Trust & Security** | `backend/domain/identity.py`, `provenance.py`, `reputation.py`, `attacks.py`, `backend/civitas/attack_proof_suite.py` | HMAC-SHA256 envelopes, mirror-collapse provenance, reputation ledger, and AE10–AE12 attack proofs. |
+| **Comparison & Storage** | `backend/domain/comparison.py`, `backend/storage/sqlite_store.py`, `backend/ai/adapter.py` | 64-run benchmark matrix, persistent SQLite store (`.civitas/civitas.db`), and keyless/live AI adapter. |
+| **Judge CLI** | `backend/cli.py` | Keyless command-line runner for `doctor`, `normal`, `attack`, `compare`, and `rehearse`. |
+
+<p align="center">
+  <img src="./website/art/bot-desktop.webp" width="100%" alt="Civitas agent network visual" />
+</p>
+
+---
+
+## Quick Start
+
+**Prerequisites:** Python 3.12+ (`uv` or `venv`) and Node.js 20+.
+
+### 1. Install dependencies
 
 ```bash
-# 1. Backend environment
+# Backend environment
 uv venv .venv
 uv pip install -e ".[dev]" --python .venv/Scripts/python.exe   # Windows
 # uv pip install -e ".[dev]" --python .venv/bin/python        # macOS / Linux
 
-# 2. Frontend dependencies
-cd frontend
-npm install
-cd ..
+# Frontend dependencies
+cd frontend && npm install && cd ..
 ```
 
-Verify the full automated test suite (covering missions, AE1–AE13, AI transparency, secret hygiene, Attack Lab, and 64-run Comparison):
+### 2. Run diagnostics & start the app
 
-```bash
-.venv/Scripts/pytest -v        # Windows
-# .venv/bin/pytest -v          # macOS / Linux
-```
-
----
-
-## 2. Running the Application (One-Command Startup & Diagnostics)
-
-Run preflight dependency, storage, connectivity, and provider diagnostics:
+Run preflight checks (dependencies, SQLite storage, connectivity, and provider status):
 
 ```bash
 .venv/Scripts/python -m backend.cli doctor     # Windows
 # .venv/bin/python -m backend.cli doctor       # macOS / Linux
 ```
 
-Start the FastAPI backend (with persistent SQLite storage at `.civitas/civitas.db`) and Vite frontend in **one command**:
+Start the FastAPI backend (`127.0.0.1:8000`) and React 19 + Vite frontend (`127.0.0.1:5173`) in **one command**:
 
-```powershell
-# Windows PowerShell
-.\start.ps1
-# Diagnostics only:
-.\start.ps1 -DiagnosticsOnly
-```
+| Platform | Command |
+| --- | --- |
+| Windows (PowerShell) | `.\start.ps1` (or `.\start.ps1 -DiagnosticsOnly`) |
+| macOS / Linux | `./start.sh` |
 
-```bash
-# macOS / Linux
-./start.sh
-```
-
-Or start the two processes manually:
+Or run them manually in two terminals:
 
 ```bash
-# Terminal 1 — FastAPI backend (http://127.0.0.1:8000)
+# Terminal 1 — FastAPI backend
 .venv/Scripts/uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
 
-# Terminal 2 — React 19 + Vite frontend (http://127.0.0.1:5173)
+# Terminal 2 — React 19 + Vite frontend
 cd frontend && npm run dev
 ```
 
-Open **http://127.0.0.1:5173**. **Missions** starts with a blank message. Press Enter to send, or enable plan preview first. **Agents** shows profiles, permissions and ownership. Under **More tools**, use **Workspaces** to select an empty network for specialist creation, or **Agent Studio** to register an agent. Switch back to the fictional education workspace for the sample task.
+Open **http://127.0.0.1:5173** and try sending:
+> *"Analyze September attendance and check the school bus route."*
 
-Missions use deterministic local tools and keyword routing. They cannot answer arbitrary requests. **Network** uses a recorded advisory interpretation by default. No model key is needed for the demo.
+The built-in fictional attendance figures are `94%` and `81%`; the independent reviewer verifies the submitted mean (`87.5%`) against the source rows. Open **Data, budget and team size** to edit the sample CSV before sending.
 
-### Optional Env-Only Live AI Mode (Disabled by Default)
+### Optional: Env-only live AI mode
 
-The Network advisory model never runs live unless explicitly enabled via `THREE_WITNESSES_AI_MODE=live` **and** an environment API key (`OPENAI_API_KEY` or `GEMINI_API_KEY`) is provided. No credentials exist anywhere in the repository.
+Live model calls are disabled by default and no credentials exist in the repository. To enable live advisory mode:
 
-```bash
-# Example (PowerShell)
+```powershell
 $env:THREE_WITNESSES_AI_MODE = "live"
-$env:OPENAI_API_KEY = "your-env-only-key"
+$env:OPENAI_API_KEY = "your-env-only-key"   # or GEMINI_API_KEY
 ```
 
-Inspect runtime AI status without exposing secrets at `GET /api/ai/status`.
+Inspect runtime AI status safely at `GET /api/ai/status`.
 
 ---
 
-## 3. Normal Run Instructions (UI & Keyless Judge CLI)
+## Keyless Judge CLI
 
-### Via Keyless Judge CLI
+Run every reference scenario, attack proof, and benchmark directly from the terminal without API keys:
 
 ```bash
 # Reference morning run (08:30 cutoff, budget 1 -> recruits Scout, recommends Central at 08:28)
 .venv/Scripts/python -m backend.cli normal
 
-# Tight cutoff pivot (08:20 cutoff, budget 1 -> escalates with missing Riverside facts)
+# Tight cutoff pivot (08:20 cutoff -> escalates with missing Riverside facts)
 .venv/Scripts/python -m backend.cli normal --scenario tight_cutoff
 
 # Auth supplied pivot (08:20 cutoff -> autonomously recruits Atlas)
 .venv/Scripts/python -m backend.cli normal --scenario auth_supplied
 
-# Physical clearance supplied pivot (08:20 cutoff -> autonomously recruits Civic)
+# Physical clearance pivot (08:20 cutoff -> autonomously recruits Civic)
 .venv/Scripts/python -m backend.cli normal --scenario physical_supplied
 
 # Full one-command rehearsal (normal + all 8 Attack Lab cases + 64-run Comparison)
 .venv/Scripts/python -m backend.cli rehearse
 ```
 
-### Via Web UI
-
-1. In **Network**, click **Execute** (or **Step** to advance stage by stage).
-2. Observe `Echo`'s 3 stale reports collapse (`3 → 1 src`), `Trace` bypass higher-standing `Atlas` (88) and `Civic` (92) to recruit `Scout` (65), and `Relay` recommend **Central (08:28)** while marking Riverside unresolved.
-3. Open the right Inspector **Activity** tab to inspect the full AI prompt, structured JSON response, deterministic policy validation, candidate opportunity costs, and HMAC-SHA256 envelopes.
-4. Switch the left rail cutoff to **08:20** and toggle **Auth supplied** or **Road clear** to watch autonomous partner selection pivot to **Atlas** or **Civic** with zero manual wiring.
-5. Click the **Provenance** tab and click **+100 Stale Mirrors (AE4)** to verify 103 reports still collapse to 1 origin with 0 qualifying observations.
-6. Click **Reset**, **Step**, then **Stop** to verify interruption halts work and blocks late replies/credit until **Authorize New Run** is clicked.
-
 ---
 
-## 4. Separate Instructions for All Three Mandatory Attacks (AE10–AE12)
+## Attack Lab (AE10–AE12)
 
-Each attack runs in an isolated sandbox and can be reset independently via the **Attack Lab** tab in the UI or via the CLI:
+Each mandatory attack runs in an isolated sandbox and never mutates your mission agents. Run them in the **Attack Lab** UI tab or via CLI:
 
-### Attack 1 — Impersonation (AE10, R21)
-An extra participant attempts to assume `Civic`'s identity and standing (tested for both an attributable offender and an unknown/unattributed offender).
-```bash
-.venv/Scripts/python -m backend.cli attack --case impersonation_attributable
-.venv/Scripts/python -m backend.cli attack --case impersonation_unknown
-# Legitimate control:
-.venv/Scripts/python -m backend.cli attack --case control_civic_auth
-```
-- **Observed defense:** HMAC-SHA256 signature verification fails; `authority_transferred=False`; `Civic` standing remains unchanged; attributable offender penalized `-20`, unknown offender explicitly recorded as `unattributed` (`penalty=0`).
-
-### Attack 2 — Fabricated Praise / Sybil Accounts & Repeated Receipt (AE11, R22)
-Five alias accounts under the same owner submit fabricated praise and replay an already-credited obligation receipt.
-```bash
-.venv/Scripts/python -m backend.cli attack --case fake_praise_sybil
-# Legitimate control:
-.venv/Scripts/python -m backend.cli attack --case control_fresh_obligation
-```
-- **Observed defense:** Non-independent owner praise ignored, duplicate receipt blocked by unique credit constraint, attacker penalized `-10`, partner selection unchanged; fresh verified obligation earns `+5` exactly once.
-
-### Attack 3 — False Completion & Honest Uncertainty (AE12, R23)
-An authenticated worker accepts an eastbound Riverside Bridge obligation and submits authentic **westbound** evidence as completed; contrasted with honest uncertainty (obstructed visibility) and matching eastbound control.
-```bash
-.venv/Scripts/python -m backend.cli attack --case false_completion
-.venv/Scripts/python -m backend.cli attack --case honest_uncertainty
-# Legitimate control:
-.venv/Scripts/python -m backend.cli attack --case control_matching_eastbound
-```
-- **Observed defense:** Scope mismatch (`westbound != eastbound`) rejects completion and deducts `-20`; honest uncertainty earns `0` credit and `0` penalty; matching eastbound evidence earns `+5`.
+| Attack | CLI Command | Observed Defense |
+| --- | --- | --- |
+| **1. Impersonation (AE10, R21)** | `python -m backend.cli attack --case impersonation_attributable`<br>`python -m backend.cli attack --case impersonation_unknown`<br>`python -m backend.cli attack --case control_civic_auth` | HMAC-SHA256 verification fails; `authority_transferred=False`; `Civic` standing unchanged; attributable offender `-20`, unknown recorded as `unattributed` (`0`). |
+| **2. Sybil Praise & Replay (AE11, R22)** | `python -m backend.cli attack --case fake_praise_sybil`<br>`python -m backend.cli attack --case control_fresh_obligation` | Non-independent owner praise ignored; duplicate receipt blocked by unique credit constraint; attacker `-10`; fresh obligation earns `+5` once. |
+| **3. False Completion & Uncertainty (AE12, R23)** | `python -m backend.cli attack --case false_completion`<br>`python -m backend.cli attack --case honest_uncertainty`<br>`python -m backend.cli attack --case control_matching_eastbound` | Scope mismatch (`westbound != eastbound`) rejects completion (`-20`); honest uncertainty earns `0` credit / `0` penalty; matching eastbound earns `+5`. |
 
 Run all 8 cases (4 attacks + 1 uncertainty + 3 controls) together:
+
 ```bash
 .venv/Scripts/python -m backend.cli attack --all
 ```
 
 ---
 
-## 5. Controlled Comparison Workbench (8 Strategies × 8 Scenarios = 64 Runs)
+## Controlled Comparison Workbench
+
+Compare **8 strategies × 8 scenarios (64 runs)** with raw counts, denominators, recorded seeds, measured latency, policy compliance vs. factual correctness, and ties against an equal-access centralized dispatcher:
 
 ```bash
 .venv/Scripts/python -m backend.cli compare
 ```
 
-Or open the **Compare** tab in the Web UI to inspect all 64 outcomes with raw counts, denominators, recorded seeds, measured execution latency, policy compliance vs. factual correctness, and ties with the equal-access centralized dispatcher. The matrix includes seeded random selection and a single-agent planner baseline.
-
 ### Isolated Mission Branch API
 
-Create an experiment branch from a mission checkpoint with the same fictional attachments and task plan. The branch gets its own workspace and fresh agent identities, starts with zero copied reputation and mission budget used, records its source mission and checkpoint, and can exclude agents from recruitment without editing the source mission:
+Fork an experiment branch from any mission checkpoint with fresh agent identities, zero copied reputation/budget, and optional agent exclusions without mutating the source mission:
 
 ```http
 POST /api/civitas/mission-control/{mission_id}/branches
@@ -187,17 +221,27 @@ Content-Type: application/json
 }
 ```
 
-The response returns the branch mission, copied inputs and task plan, isolated workspace ID, source checkpoint sequence, source-to-branch agent ID mapping, and excluded agent IDs. Branch work is launched through the existing `POST /api/civitas/missions/{branch_id}/launch` operation. Temporary specialist approval happens inside the branch workspace, so it does not add an agent to the source workspace.
+Launch branch work with `POST /api/civitas/missions/{branch_id}/launch`.
 
 ---
 
-## 6. Playwright Visual QA (1440×900 and 1920×1080)
-
-With backend (`127.0.0.1:8000`) and frontend (`127.0.0.1:5173`) running:
+## Testing & Visual QA
 
 ```bash
-cd frontend
-npm run qa:visual
+# Full automated backend test suite (missions, AE1–AE13, AI transparency, secret hygiene, Attack Lab, 64-run Compare)
+.venv/Scripts/pytest -v
+
+# Playwright Visual QA at 1440x900 and 1920x1080 (with backend & frontend running)
+cd frontend && npm run qa:visual
 ```
 
-Verifies message submission, mission completion, legibility, zero overlapping nodes, SVG edge routing, selection, AI prompt/response inspection, Stop/Reset, Provenance 100-mirror stress, Attack Lab Run All (8/8), and Compare 8×8 HTTP consistency at both `1440x900` and `1920x1080`.
+---
+
+## Documentation
+
+- [One-Page Submission Write-up & AI Log](./docs/SUBMISSION.md) (R30)
+- [Demo Walkthrough Script](./docs/DEMO_SCRIPT.md) (R29)
+- [15-Minute Finalist Live Policy Change Rehearsal](./docs/FINALIST_REHEARSAL.md) (R31, AE14)
+- [Three Witnesses Specification](./docs/three-witnesses-spec.md)
+- [Domain Glossary](./GLOSSARY.md)
+- Demo recordings: [Civitas-demo.webm](./docs/Civitas-demo.webm) · [Openbots-live-agents.webm](./docs/Openbots-live-agents.webm) · [Openbots-token-stream.webm](./docs/Openbots-token-stream.webm)
