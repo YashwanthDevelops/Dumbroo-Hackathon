@@ -219,6 +219,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if db_path is not None
         else os.getenv("CIVITAS_DB_PATH") or str(Path(".civitas") / "civitas.db")
     )
+    if resolved_db != ":memory:":
+        Path(resolved_db).parent.mkdir(parents=True, exist_ok=True)
     app = FastAPI(
         title="Civitas & Three Witnesses API",
         version="0.2.0",
