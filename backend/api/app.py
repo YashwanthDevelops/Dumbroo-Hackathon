@@ -80,7 +80,12 @@ from backend.civitas.service import (
     CivitasNotFoundError,
     CivitasService,
 )
-from backend.civitas.providers import benchmark_ollama_model, discover_models
+from backend.civitas.providers import (
+    ProviderError,
+    benchmark_ollama_model,
+    discover_models,
+    validate_user_ollama_url,
+)
 from backend.civitas.runtime import CivitasRuntimeService
 from backend.civitas.runtime_models import (
     BenchmarkRequest,
@@ -235,6 +240,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=default_origins + extra_origins,
+        allow_origin_regex=r"https://.*\.vercel\.app",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -282,10 +288,6 @@ def create_app(db_path: str | None = None) -> FastAPI:
         verification_store=verification_store,
     )
     app.include_router(create_witnesses_router(witnesses))
-
-    @app.get("/api/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
 
     @app.get("/api/diagnostics", response_model=DiagnosticsReport)
     @app.get("/api/civitas/diagnostics", response_model=DiagnosticsReport)
@@ -411,8 +413,20 @@ def create_app(db_path: str | None = None) -> FastAPI:
     # Civitas AI Runtime, Model Discovery, Benchmark & Playground (Issue #11)
     # ------------------------------------------------------------------
     @app.get("/api/civitas/runtime/models", response_model=ModelDiscoveryReport)
-    def runtime_discover_models(probe_timeout: float = Query(default=3.0, ge=0.5, le=15.0), include_api: bool = False) -> ModelDiscoveryReport:
-        return discover_models(probe_timeout=probe_timeout, include_api=include_api)
+    def runtime_discover_models(
+        probe_timeout: float = Query(default=3.0, ge=0.5, le=15.0),
+        include_api: bool = False,
+        ollama_url: str | None = Query(default=None),
+    ) -> ModelDiscoveryReport:
+        try:
+            validated_url = validate_user_ollama_url(ollama_url)
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return discover_models(
+            ollama_url=validated_url,
+            probe_timeout=probe_timeout,
+            include_api=include_api,
+        )
 
     @app.post("/api/civitas/runtime/benchmark", response_model=ModelBenchmarkReport)
     def runtime_benchmark_model(req: BenchmarkRequest) -> ModelBenchmarkReport:

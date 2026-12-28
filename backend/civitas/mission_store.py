@@ -330,6 +330,8 @@ class CivitasMissionStore:
             self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN interpretation_model TEXT")
         if "interpretation_error" not in columns:
             self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN interpretation_error TEXT")
+        if "ollama_url" not in columns:
+            self._conn.execute("ALTER TABLE civitas_missions ADD COLUMN ollama_url TEXT")
         if "requires_mode_switch_confirmation" not in columns:
             self._conn.execute(
                 "ALTER TABLE civitas_missions ADD COLUMN requires_mode_switch_confirmation INTEGER NOT NULL DEFAULT 0"
@@ -382,6 +384,7 @@ class CivitasMissionStore:
             interpretation_provider=row["interpretation_provider"],
             interpretation_model=row["interpretation_model"],
             interpretation_error=row["interpretation_error"],
+            ollama_url=row["ollama_url"] if "ollama_url" in row.keys() else None,
             requires_mode_switch_confirmation=bool(row["requires_mode_switch_confirmation"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -398,10 +401,10 @@ class CivitasMissionStore:
                 last_checkpoint_seq, recovery_needed, cycles_used, created_by,
                 branch_of_mission_id, excluded_agent_ids_json,
                 execution_mode, interpretation_mode, interpretation_provider,
-                interpretation_model, interpretation_error, requires_mode_switch_confirmation,
+                interpretation_model, interpretation_error, ollama_url, requires_mode_switch_confirmation,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(mission_id) DO UPDATE SET
                 title = excluded.title,
                 objective = excluded.objective,
@@ -425,6 +428,7 @@ class CivitasMissionStore:
                 interpretation_provider = excluded.interpretation_provider,
                 interpretation_model = excluded.interpretation_model,
                 interpretation_error = excluded.interpretation_error,
+                ollama_url = excluded.ollama_url,
                 requires_mode_switch_confirmation = excluded.requires_mode_switch_confirmation,
                 updated_at = excluded.updated_at
             WHERE civitas_missions.status != 'stopped' OR excluded.status = 'stopped'
@@ -456,6 +460,7 @@ class CivitasMissionStore:
                 m.interpretation_provider,
                 m.interpretation_model,
                 m.interpretation_error,
+                m.ollama_url,
                 int(m.requires_mode_switch_confirmation),
                 m.created_at,
                 m.updated_at,

@@ -197,11 +197,13 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
       return;
     }
 
-    if (!attachments.length && /attendance/i.test(trimmed) && scope.trim() && !/^september$/i.test(scope.trim())) {
-      setLimitsOpen(true);
-      setSendError("Built-in attendance covers September only. Set the time period to September or attach your CSV.");
+    if (useModel && picker.model.loopbackOnHosted) {
+      setSendError(
+        `Model "${picker.model.name}" was detected on localhost on your device. To run full missions from the hosted site, open Settings → Local Models and paste a tunnel URL (e.g. cloudflared tunnel --url http://localhost:11434), or select Gemini.`,
+      );
       return;
     }
+
     setIsSending(true);
     setSendError(null);
 
@@ -222,6 +224,7 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
         execution_mode: resolvedExecutionMode,
         provider: useModel ? provider : null,
         model: useModel ? picker.model.name : null,
+        ollama_url: useModel && provider === "ollama" ? (picker.model.ollamaUrl ?? null) : null,
         constraints: {
           time_scope: scope.trim() || null,
           deadline: deadline.trim() || null,

@@ -13,6 +13,8 @@ export interface OpenbotsPreferences {
   appearance: OpenbotsAppearance;
   modelProvider: OpenbotsProviderPref;
   modelId?: string;
+  localOllamaUrl: string;
+  enableBrowserLocalModels: boolean;
   permissions: OpenbotsPermissionPref;
   notifications: OpenbotsNotificationPref;
   dataRetention: OpenbotsRetentionPref;
@@ -35,6 +37,8 @@ const GROUPS_KEY = "openbots.groups.v3";
 const DEFAULT_PREFERENCES: OpenbotsPreferences = {
   appearance: "graphite",
   modelProvider: "automatic",
+  localOllamaUrl: "http://localhost:11434",
+  enableBrowserLocalModels: true,
   permissions: "ask",
   notifications: "decisions",
   dataRetention: "keep",
@@ -156,6 +160,7 @@ interface OpenbotsStore {
   sidebarOpen: boolean;
   paletteOpen: boolean;
   settingsOpen: boolean;
+  settingsSection: string;
   selectedBotId: string | null;
   selectedGroupId: string | null;
   missions: MissionRecord[];
@@ -172,7 +177,7 @@ interface OpenbotsStore {
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setPaletteOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, section?: string) => void;
   selectBot: (botId: string | null) => void;
   selectGroup: (groupId: string | null) => void;
   startNewChat: () => void;
@@ -191,6 +196,7 @@ export const useOpenbotsStore = create<OpenbotsStore>((set, get) => ({
   sidebarOpen: typeof window !== "undefined" ? window.innerWidth >= 768 : true,
   paletteOpen: false,
   settingsOpen: false,
+  settingsSection: "General",
   selectedBotId: null,
   selectedGroupId: null,
   missions: [],
@@ -247,7 +253,11 @@ export const useOpenbotsStore = create<OpenbotsStore>((set, get) => ({
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setPaletteOpen: (open) => set({ paletteOpen: open }),
-  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setSettingsOpen: (open, section) =>
+    set((s) => ({
+      settingsOpen: open,
+      settingsSection: section ?? (open ? s.settingsSection : "General"),
+    })),
 
   selectBot: (botId) => {
     persistMissionId(null);

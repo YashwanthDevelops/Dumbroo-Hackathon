@@ -46,7 +46,13 @@ from backend.civitas.mission_models import (
     WithheldClaimRecord,
 )
 from backend.civitas.mission_store import CivitasMissionStore
-from backend.civitas.providers import ProviderError, call_provider_json, default_ollama_model
+from backend.civitas.providers import (
+    ProviderError,
+    call_provider_json,
+    default_live_provider,
+    default_ollama_model,
+    validate_user_ollama_url,
+)
 from backend.civitas.models import (
     APPROVED_COLLECTION_IDS,
     APPROVED_TOOL_IDS,
@@ -77,6 +83,18 @@ def _utc_plus_minutes(minutes: int) -> str:
 
 _MONTH_RE = re.compile(
     r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+
+_UNAMBIGUOUS_MONTH_RE = re.compile(
+    r"\b(january|february|april|june|july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+
+_CONTEXTUAL_MONTH_RE = re.compile(
+    r"(?:\b(?:in|for|of|during|through|since|until|before|after|from|to|focus\s+on|month\s+of|use|only)\s+(may|march)\b"
+    r"|\b(may|march)\s+(?:only|20\d{2}|\d{1,2}(?:st|nd|rd|th)?\b|attendance|data|report|metrics|records|summary|results|csv|dataset)\b"
+    r"|^\s*(may|march)\s*$)",
     re.IGNORECASE,
 )
 
@@ -115,7 +133,7 @@ def detect_ambiguity(objective: str, attachments: list[MissionAttachmentInput | 
         flags.append("underspecified_scope")
         questions.append("Which fictional dataset, policy area, or route corridor should this mission examine?")
 
-    if ("compare" in lower or "trend" in lower or "drop" in lower or "report" in lower) and not _MONTH_RE.search(text) and not any(k in lower for k in ("all months", "full year", "q1", "q2", "q3", "q4", "morning", "today", "08:30", "week", "aug", "sep", "oct")):
+    if ("compare" in lower or "trend" in lower or "drop" in lower or "report" in lower) and not extract_time_scope(text) and not any(k in lower for k in ("all months", "full year", "q1", "q2", "q3", "q4", "morning", "today", "08:30", "week", "aug", "sep", "oct")):
         flags.append("missing_time_scope")
         questions.append("Which time window should the analysis cover (for example, 'September only' or 'all available months')?")
 
@@ -126,9 +144,12 @@ def detect_ambiguity(objective: str, attachments: list[MissionAttachmentInput | 
 
 
 def extract_time_scope(text: str) -> str | None:
-    match = _MONTH_RE.search(text)
+    match = _UNAMBIGUOUS_MONTH_RE.search(text)
     if match:
         return match.group(1).capitalize()
+    ctx = _CONTEXTUAL_MONTH_RE.search(text)
+    if ctx:
+        return (ctx.group(1) or ctx.group(2) or ctx.group(3)).capitalize()
     if re.search(r"\b(all months|full year|everything)\b", text, re.IGNORECASE):
         return "All"
     return None
@@ -230,12 +251,23 @@ def _default_task_blueprints(
         }
     )
 
+    gemini_live = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
+
     # Data / CSV / attendance / financial / specialty task (affected by time scope changes!)
-    if has_csv or any(k in lower for k in ("attendance", "csv", "dataset", "anomaly", "data", "metrics", "budget")):
+    tabular_keywords = (
+        r"\b(attendance|csv|dataset)\b"
+        if (gemini_live and not has_csv)
+        else r"\b(attendance|csv|dataset|anomaly|data|metrics|budget)\b"
+    )
+    if has_csv or re.search(tabular_keywords, lower):
         tasks.append(
             {
                 "task_key": "analyze_data",
-                "title": f"Analyze attached dataset ({constraints.time_scope or 'All periods'})",
+                "title": (
+                    f"Analyze attached dataset ({constraints.time_scope or 'All periods'})"
+                    if has_csv
+                    else f"Analyze dataset ({constraints.time_scope or 'All periods'})"
+                ),
                 "description": f"Profile fictional CSV/rows for scope '{constraints.time_scope or 'All'}' and summarize key anomalies.",
                 "kind": "analyze",
                 "required_tools": ["csv_inspect"] + unavailable_tools,
@@ -285,7 +317,6 @@ def _default_task_blueprints(
         )
 
     if len(tasks) == 1:
-        gemini_live = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
         if gemini_live and not unavailable_tools:
             tasks.extend(
                 [
@@ -694,14 +725,15 @@ class CivitasMissionEngine:
         attachments: list[MissionAttachmentInput | MissionAttachment],
         provider: str | None,
         model: str | None,
+        ollama_url: str | None = None,
     ) -> tuple[list[dict[str, Any]], str, str]:
         """Interpret a natural-language goal using a configured live model provider,
         then validate proposed actions against actual grants and limits.
         """
-        chosen_provider = (provider or "ollama").strip()
+        chosen_provider = (provider or default_live_provider()).strip()
         attachment_summary = ", ".join(a.filename for a in attachments) or "none"
         if chosen_provider == "ollama" and not model:
-            model = default_ollama_model()
+            model = default_ollama_model(ollama_url)
         if chosen_provider == "ollama" and model == "qwen3:1.7b":
             is_builtin_domain = bool(attachments) or bool(
                 re.search(
@@ -722,6 +754,7 @@ class CivitasMissionEngine:
                     ),
                     user_prompt=f"Objective: {objective}\nAttachments: {attachment_summary}",
                     timeout_seconds=60.0,
+                    ollama_url=ollama_url,
                 )
                 topics = result.parsed.get("topics")
                 allowed = ("attendance", "route", "policy", "provenance")
@@ -742,6 +775,7 @@ class CivitasMissionEngine:
                 ),
                 user_prompt=f"Objective: {objective[:400]}\nAttachments: {attachment_summary}",
                 timeout_seconds=60.0,
+                ollama_url=ollama_url,
             )
             raw_tasks = result.parsed.get("tasks")
             if not isinstance(raw_tasks, list) or not raw_tasks:
@@ -829,6 +863,7 @@ class CivitasMissionEngine:
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             timeout_seconds=30.0,
+            ollama_url=ollama_url,
         )
         parsed = result.parsed
         raw_tasks = parsed.get("tasks")
@@ -906,13 +941,25 @@ class CivitasMissionEngine:
         interpretation_error: str | None = None
         requires_mode_switch_confirmation = False
 
+        validated_ollama_url: str | None = None
+        if req.ollama_url:
+            try:
+                validated_ollama_url = validate_user_ollama_url(req.ollama_url)
+            except ProviderError as exc:
+                raise CivitasError(exc.message) from exc
+
         blueprints: list[dict[str, Any]] = []
         if req.structured_tasks:
             blueprints = req.structured_tasks
         elif execution_mode == "model":
             try:
                 blueprints, actual_provider, actual_model = self._interpret_goal_with_model(
-                    req.objective, constraints, req.attachments, req.provider, req.model
+                    req.objective,
+                    constraints,
+                    req.attachments,
+                    req.provider,
+                    req.model,
+                    ollama_url=validated_ollama_url,
                 )
                 interpretation_mode = "model_backed"
                 interpretation_provider = actual_provider
@@ -920,7 +967,7 @@ class CivitasMissionEngine:
             except ProviderError as exc:
                 # Surface model failure explicitly; NEVER silently fall back to keyless
                 interpretation_mode = "model_failed"
-                interpretation_provider = (req.provider or "ollama").strip()
+                interpretation_provider = (req.provider or default_live_provider()).strip()
                 interpretation_model = exc.actual_model or req.model
                 interpretation_error = f"[{exc.error_code}] {exc.message}"
                 requires_mode_switch_confirmation = True
@@ -971,6 +1018,7 @@ class CivitasMissionEngine:
             interpretation_provider=interpretation_provider,
             interpretation_model=interpretation_model,
             interpretation_error=interpretation_error,
+            ollama_url=validated_ollama_url,
             requires_mode_switch_confirmation=requires_mode_switch_confirmation,
             created_at=now,
             updated_at=now,
@@ -2303,18 +2351,12 @@ class CivitasMissionEngine:
                 continue
 
             if tool_id == "csv_inspect":
-                if (
-                    not has_supplied_tabular
-                    and mission.constraints.time_scope
-                    and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}
-                ):
-                    raise ValueError("Attach data for this scope. Built-in attendance covers September only.")
                 res = execute_local_tool("csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols)
                 row_count = res.get("row_count", 0)
                 if not row_count:
                     raise ValueError("No CSV rows match the requested scope.")
                 if not has_supplied_tabular:
-                    summary_parts.append("Using built-in fictional September attendance data")
+                    summary_parts.append("Using built-in fictional sample attendance data")
                 summary_parts.append(f"csv_inspect profiled {row_count} row(s) (scope: {mission.constraints.time_scope or 'All'})")
                 tool_results[tool_id] = res
             elif tool_id == "doc_search":
@@ -2432,14 +2474,7 @@ class CivitasMissionEngine:
                         recomputed = execute_local_tool(
                             "csv_inspect", {}, fictional_input=fictional_input, approved_collections=approved_cols
                         )
-                        no_rows = (
-                            recomputed.get("row_count", 0) == 0
-                            or (
-                                not has_supplied_tabular
-                                and mission.constraints.time_scope
-                                and mission.constraints.time_scope.lower() not in {"all", "september", "sep"}
-                            )
-                        )
+                        no_rows = recomputed.get("row_count", 0) == 0
                         verified = verified and bool(no_rows) and not profile.get("numeric_stats")
                         continue
                     stats = profile.get("numeric_stats", {})
@@ -2543,7 +2578,7 @@ class CivitasMissionEngine:
             }
             with self.agent_streams.worker(mission.mission_id, assignment.assignment_id, agent.handle) as publish:
                 response = call_provider_json(
-                    provider=mission.interpretation_provider or "ollama",  # type: ignore[arg-type]
+                    provider=mission.interpretation_provider or default_live_provider(),  # type: ignore[arg-type]
                     model=mission.interpretation_model,
                     system_prompt=(
                         'Perform your assigned part of the fictional mission. Return only {"answer":"..."}. '
@@ -2555,6 +2590,7 @@ class CivitasMissionEngine:
                     ),
                     user_prompt=json.dumps(task_input, ensure_ascii=False),
                     timeout_seconds=90.0,
+                    ollama_url=mission.ollama_url,
                     on_answer=publish,
                 )
             answer = response.parsed.get("answer")

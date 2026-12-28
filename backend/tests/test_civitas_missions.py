@@ -463,3 +463,33 @@ def test_unrelated_message_does_not_launch_policy_search(tmp_path):
     })
     assert response.status_code == 400
     assert "Unsupported objective" in response.text
+
+
+def test_modal_verb_may_does_not_trigger_month_scope_or_september_only_error(tmp_path):
+    from backend.civitas.mission_engine import extract_time_scope
+
+    assert extract_time_scope("Analyze how data may contain anomalies") is None
+    assert extract_time_scope("This budget may increase next year") is None
+    assert extract_time_scope("Focus on May only") == "May"
+    assert extract_time_scope("Analyze May attendance") == "May"
+    assert extract_time_scope("in May 2026") == "May"
+
+    # Prompt with modal verb "may" and "data" succeeds without falsely setting time_scope="May"
+    res1 = _client(tmp_path).post("/api/civitas/missions", json={
+        "objective": "Analyze how attendance data may show campus anomalies",
+        "auto_launch": True,
+    })
+    assert res1.status_code == 201
+    body1 = res1.json()
+    assert body1["mission"]["constraints"]["time_scope"] is None
+    assert body1["mission"]["status"] == "completed"
+
+    # Explicit non-September scope without an attachment also succeeds cleanly
+    res2 = _client(tmp_path).post("/api/civitas/missions", json={
+        "objective": "Analyze May attendance data for Oakridge and Cedar",
+        "constraints": {"time_scope": "May"},
+        "auto_launch": True,
+    })
+    assert res2.status_code == 201
+    body2 = res2.json()
+    assert body2["mission"]["status"] == "completed"

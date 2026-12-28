@@ -14,9 +14,6 @@ try {
  const send = page.getByRole("button",{name:"Send",exact:true});
  if (!record) {
  await page.getByRole("button",{name:"Mission limits",exact:true}).click();
- await page.getByLabel("Mission scope").fill("School operations");
- await send.click();
- await page.getByText(/Built-in attendance covers September only/).waitFor({timeout:5000});
  await page.getByLabel("Mission scope").fill("September");
  } else await page.waitForTimeout(1200);
  await page.evaluate(() => {

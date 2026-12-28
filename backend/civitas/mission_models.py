@@ -298,6 +298,7 @@ class MissionRecord(BaseModel):
     interpretation_provider: str | None = None
     interpretation_model: str | None = None
     interpretation_error: str | None = None
+    ollama_url: str | None = None
     requires_mode_switch_confirmation: bool = False
     created_at: str
     updated_at: str
@@ -384,12 +385,14 @@ class CreateMissionRequest(BaseModel):
     execution_mode: ExecutionMode = "keyless"
     provider: str | None = None
     model: str | None = None
+    ollama_url: str | None = None
 
 
 class SwitchMissionModeRequest(BaseModel):
     execution_mode: ExecutionMode = "keyless"
     provider: str | None = None
     model: str | None = None
+    ollama_url: str | None = None
     auto_launch: bool = False
 
 

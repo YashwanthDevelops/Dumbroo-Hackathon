@@ -108,10 +108,16 @@ export const civitasApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  discoverModels: (probeTimeout = 3, includeApi = false) =>
-    civitasFetch<ModelDiscoveryReport>(
-      `/civitas/runtime/models?probe_timeout=${probeTimeout}&include_api=${includeApi}`,
-    ),
+  discoverModels: (probeTimeout = 3, includeApi = false, ollamaUrl?: string) => {
+    const qs = new URLSearchParams({
+      probe_timeout: String(probeTimeout),
+      include_api: String(includeApi),
+    });
+    if (ollamaUrl && ollamaUrl.trim()) {
+      qs.set("ollama_url", ollamaUrl.trim());
+    }
+    return civitasFetch<ModelDiscoveryReport>(`/civitas/runtime/models?${qs.toString()}`);
+  },
   benchmarkModel: (model: string, timeoutSeconds = 90) =>
     civitasFetch<ModelBenchmarkReport>("/civitas/runtime/benchmark", {
       method: "POST",
@@ -159,6 +165,7 @@ export const civitasApi = {
     execution_mode?: "keyless" | "model";
     provider?: string | null;
     model?: string | null;
+    ollama_url?: string | null;
     constraints?: Partial<MissionConstraints>;
     attachments?: { filename: string; content_type?: string; content: string }[];
     auto_launch?: boolean;

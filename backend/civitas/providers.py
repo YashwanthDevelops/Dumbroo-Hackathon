@@ -39,6 +39,29 @@ def get_ollama_url() -> str:
     return (os.getenv("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_URL).rstrip("/")
 
 
+def default_live_provider() -> ProviderKind:
+    if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip():
+        return "gemini"
+    return "ollama"
+
+
+def validate_user_ollama_url(raw_url: str | None) -> str | None:
+    """Validate an optional user-supplied Ollama base URL (local or tunnel)."""
+    if not raw_url or not raw_url.strip():
+        return None
+    cleaned = raw_url.strip().rstrip("/")
+    from urllib.parse import urlparse
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ProviderError("invalid_url", "Local model URL must start with http:// or https://.")
+    host = (parsed.hostname or "").lower()
+    blocked_hosts = {"169.254.169.254", "metadata.google.internal", "metadata.goog"}
+    if host in blocked_hosts or host.startswith("169.254."):
+        raise ProviderError("invalid_url", "Blocked metadata endpoint for local model URL.")
+    return cleaned
+
+
 class ProviderError(Exception):
     def __init__(
         self,
@@ -212,17 +235,27 @@ def discover_models(
         ollama_error = f"Ollama unreachable at {url}: {exc}"
 
     providers = _optional_provider_statuses()
+    default_gemini = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     if include_api:
         for status in providers:
             for name in _api_model_names(status, probe_timeout):
                 models.append(DiscoveredModel(name=name, provider=status.provider))
+
+    def _model_sort_key(m: DiscoveredModel) -> tuple[int, int, str]:
+        if m.provider == "gemini" and m.name == default_gemini:
+            return (0, 0, m.name)
+        if m.provider == "gemini":
+            return (1, 0, m.name)
+        if m.provider != "ollama":
+            return (2, 0, m.name)
+        return (3, 0 if m.name == "qwen3:1.7b" else 1, m.name)
 
     return ModelDiscoveryReport(
         checked_at=_utc_now(),
         ollama_url=url,
         ollama_available=ollama_available,
         ollama_error=ollama_error,
-        models=sorted(models, key=lambda m: (m.name != "qwen3:1.7b", m.size_bytes or 10**18)),
+        models=sorted(models, key=_model_sort_key),
         optional_providers=providers,
     )
 
