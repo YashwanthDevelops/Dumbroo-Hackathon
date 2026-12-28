@@ -101,7 +101,16 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, flags=re.DOTALL | re.IGNORECASE)
     if fenced:
         text = fenced.group(1).strip()
-    parsed = json.loads(text)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        # Gemini sometimes emits literal line breaks inside a Markdown answer.
+        # Keep plans, tool requests and other structured payloads strict.
+        parsed = json.loads(text, strict=False)
+        if not (isinstance(parsed, dict) and set(parsed) == {"answer"}
+                and isinstance(parsed["answer"], str)
+                and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", parsed["answer"])):
+            raise
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object, got {type(parsed).__name__}.")
     return parsed

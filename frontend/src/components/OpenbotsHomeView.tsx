@@ -228,6 +228,7 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
     const resolvedExecutionMode: "keyless" | "model" =
       useModel ? "model" : "keyless";
 
+    const requireApproval = previewPlan || /\b(?:for my approval|wait for (?:my )?approval|ask (?:me )?for approval|before (?:you )?(?:start|run|execute).*approval)\b/i.test(trimmed);
     const objectiveWithContext = selectedBot
       ? trimmed.includes(selectedBot.handle)
         ? trimmed
@@ -254,12 +255,12 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
           content_type: a.content_type,
           content: a.content,
         })),
-        auto_launch: !previewPlan && !useModel,
+        auto_launch: !requireApproval && !useModel,
       });
 
       await loadMissions(activeWorkspaceId);
 
-      if (previewPlan && detail.mission.status !== "needs_clarification" && !detail.mission.requires_mode_switch_confirmation) {
+      if (requireApproval && detail.mission.status !== "needs_clarification" && !detail.mission.requires_mode_switch_confirmation) {
         setDraftMission(detail);
         setPlanObjective(detail.mission.objective);
         setIsSending(false);

@@ -110,3 +110,60 @@ def test_single_available_gemini(client, monkeypatch, configured, expected):
     monkeypatch.setattr(httpx, "get", get)
     report = client.get("/api/civitas/runtime/models?include_api=true").json()
     assert [m["name"] for m in report["models"] if m["provider"] == "gemini"] == [expected]
+
+
+def test_general_mission_isolated_until_approved_and_reviewed(client, monkeypatch):
+    objective = (
+        "Is a computer science degree worth it in India? Have a recruiter, economist "
+        "and AI researcher advise me. Give a 12-month roadmap. Wait for my approval."
+    )
+    workers = []
+    roles = ["Recruiter", "Economist", "AI researcher"]
+    verdict = "Choose an affordable degree and build projects. Months 1-3: learn Python."
+
+    def post(url, **kwargs):
+        payload = kwargs["json"]
+        text = payload["contents"][0]["parts"][0]["text"]
+        if text.startswith("Objective:"):
+            return gemini_response({"tasks": [
+                {"title": role, "skill": role.lower(), "required_tools": ["doc_search"],
+                 "required_collections": ["district_policies_fictional"]}
+                for role in roles
+            ]})
+        prompt = json.loads(text)
+        workers.append(prompt)
+        assert "district" not in json.dumps(payload).lower()
+        assert "Use general knowledge" in json.dumps(payload)
+        assert prompt["objective"] == objective
+        if prompt["handoffs"]:
+            assert set(prompt["handoffs"].values()) == set(roles)
+            return gemini_response({"answer": verdict})
+        return gemini_response({"answer": prompt["assignment"]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    draft = client.post("/api/civitas/missions", json={
+        "objective": objective, "execution_mode": "model", "provider": "gemini",
+        "auto_launch": False, "constraints": {"max_participants": 5},
+    }).json()
+    assert draft["mission"]["status"] == "draft"
+    assert not workers and not draft["specialists"]
+    assert all(not a["required_collections"] and "doc_search" not in a["required_tools"]
+               for a in draft["assignments"])
+    detail = client.post("/api/civitas/missions/" + draft["mission"]["mission_id"] + "/launch").json()
+    assert detail["mission"]["status"] == "completed", detail["events"][-3:]
+    assert len(workers) == 4 and len(detail["specialists"]) == 3
+    assert detail["mission"]["final_synthesis"] == verdict
+    review = next(a for a in detail["assignments"] if a["kind"] == "verify")
+    assert review["review_verdict"] == "approved"
+    assert all(a["assigned_owner"] != review["assigned_owner"]
+               for a in detail["assignments"] if a["kind"] != "verify")
+
+
+def test_literal_newlines_only_allowed_in_plain_answers():
+    from backend.civitas.providers import _extract_json_object
+
+    assert _extract_json_object('{"answer":"First\nSecond"}') == {"answer": "First\nSecond"}
+    with pytest.raises(json.JSONDecodeError):
+        _extract_json_object('{"tasks":[{"title":"First\nSecond"}]}')
+    with pytest.raises(json.JSONDecodeError):
+        _extract_json_object('{"answer":"First\x00Second"}')

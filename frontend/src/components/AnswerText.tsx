@@ -20,7 +20,8 @@ export function FinalAnswer({ state, text }: {state: MissionControlState; text: 
   const submitted = state.assignments.filter(task =>
     task.submission_verified && ["completed", "reviewed", "accepted"].includes(task.status)
     && task.output_data?.model_work?.answer?.trim());
-  const synthesis = submitted.find(task => task.kind === "synthesize");
+  const synthesis = submitted.find(task => task.kind === "synthesize") ??
+    submitted.find(task => task.scope_tag === "review:general" && task.review_verdict === "approved");
   if (synthesis) return <AnswerText text={synthesis.output_data!.model_work!.answer}/>;
   const contributions = submitted.filter(task => !["coordinate","verify"].includes(task.kind));
   const answers = contributions.length ? contributions : submitted;
