@@ -41,12 +41,12 @@ Missing expertise triggers a proposal for a temporary specialist—you decide wh
 Civitas runs offline by default and optionally connects to live model providers via environment variables (`THREE_WITNESSES_AI_MODE=live`).
 
 <p align="center">
-  <img src="./website/art/logos/gemini.svg" height="28" alt="Gemini" />&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="./website/art/logos/claude.svg" height="28" alt="Claude" />&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="./website/art/logos/chatgpt.svg" height="28" alt="OpenAI" />&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="./website/art/logos/deepseek.svg" height="28" alt="DeepSeek" />&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="./website/art/logos/grok.svg" height="28" alt="Grok" />&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="./website/art/logos/github.svg" height="28" alt="GitHub" />
+  <img src="https://img.shields.io/badge/Google_Gemini-Supported-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white" alt="Google Gemini supported" />
+  <img src="https://img.shields.io/badge/Anthropic_Claude-Supported-D97757?style=for-the-badge&logo=anthropic&logoColor=white" alt="Anthropic Claude supported" />
+  <img src="https://img.shields.io/badge/OpenAI-Supported-412991?style=for-the-badge&logo=openai&logoColor=white" alt="OpenAI supported" />
+  <img src="https://img.shields.io/badge/DeepSeek-Supported-4D6BFE?style=for-the-badge&logo=deepseek&logoColor=white" alt="DeepSeek supported" />
+  <img src="https://img.shields.io/badge/xAI_Grok-Supported-111111?style=for-the-badge&logo=x&logoColor=white" alt="xAI Grok supported" />
+  <img src="https://img.shields.io/badge/GitHub_Models-Supported-24292F?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Models supported" />
 </p>
 
 ---
