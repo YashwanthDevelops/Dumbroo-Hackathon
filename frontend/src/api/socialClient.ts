@@ -12,19 +12,12 @@ import type {
   SocialWorkspaceSnapshot,
 } from "../types/social";
 
+import { requestJson } from "./http";
+
 const BASE = "/api/civitas/social";
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(errText || `Request failed (${res.status})`);
-  }
-  return (await res.json()) as T;
-}
+const req = <T>(url: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(url, init);
 
 export const socialClient = {
   getSnapshot: (workspaceId: string) =>

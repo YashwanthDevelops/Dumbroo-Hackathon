@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: civitas-three-witnesses
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: THREE_WITNESSES_AI_MODE
+        value: live
+      - key: CIVITAS_DB_PATH
+        value: /tmp/civitas/civitas.db

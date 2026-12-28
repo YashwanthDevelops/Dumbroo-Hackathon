@@ -13,7 +13,7 @@ from backend.domain.models import AIRuntimeStatus, AITrace, Report
 
 PROMPT_VERSION = "v1.1-school-run"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 SAFE_ADVISORY_FALLBACK = "Trace report origins and run deterministic feasibility planner."
 
 SYSTEM_PROMPT = (
@@ -308,16 +308,16 @@ def _resolve_live_provider() -> tuple[str, bool, str | None, str | None, str | N
     """Single source of truth for env-only AI mode and provider resolution."""
     requested_mode = os.getenv("THREE_WITNESSES_AI_MODE", "recorded").strip().lower()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     openai_configured = bool(openai_key)
     gemini_configured = bool(gemini_key)
 
     if requested_mode == "live":
         if openai_configured:
-            model = os.getenv("THREE_WITNESSES_OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
+            model = os.getenv("THREE_WITNESSES_OPENAI_MODEL") or os.getenv("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL
             return requested_mode, True, "openai", model, openai_key, openai_configured, gemini_configured
         if gemini_configured:
-            model = os.getenv("THREE_WITNESSES_GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+            model = os.getenv("THREE_WITNESSES_GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
             return requested_mode, True, "gemini", model, gemini_key, openai_configured, gemini_configured
 
     return requested_mode, False, None, None, None, openai_configured, gemini_configured

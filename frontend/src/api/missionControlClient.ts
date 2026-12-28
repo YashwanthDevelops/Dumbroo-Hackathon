@@ -7,19 +7,12 @@ import type {
   RestartCheckReport,
 } from "../types/missionControl";
 
+import { requestJson } from "./http";
+
 const API_BASE = "";
 
-async function mcRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Mission Control API ${res.status}: ${text || res.statusText}`);
-  }
-  return (await res.json()) as T;
-}
+const mcRequest = <T>(path: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(`${API_BASE}${path}`, init, "Mission Control API");
 
 export const missionControlApi = {
   getState: (missionId: string) =>

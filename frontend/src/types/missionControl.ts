@@ -1,5 +1,6 @@
 import type {
   AssignmentRecord,
+  InboxMessage,
   MissionMessage,
   MissionRecord,
   SpecialistProposal,
@@ -136,7 +137,9 @@ export interface MissionControlState {
   assignments: AssignmentRecord[];
   pending_proposals: SpecialistProposal[];
   all_proposals: SpecialistProposal[];
+  promoted_agent_ids?: string[];
   messages: MissionMessage[];
+  inbox_messages: InboxMessage[];
   changed_task_keys: string[];
   preserved_task_keys: string[];
   last_follow_up_explanation: string | null;

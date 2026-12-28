@@ -465,6 +465,18 @@ export interface AssignmentRecord {
   refused_agent_ids: string[];
   refusal_reason: string | null;
   output_summary: string | null;
+  output_data?: Record<string, unknown> & {
+    model_work?: {
+      provider: string;
+      model: string;
+      latency_ms: number;
+      prompt_tokens: number | null;
+      completion_tokens: number | null;
+      answer: string;
+      tool_summary: string;
+      handoffs: Record<string, string>;
+    };
+  } | null;
   submission_message_id: string | null;
   submission_verified: boolean;
   review_verdict: "approved" | "changes_requested" | "rejected" | null;

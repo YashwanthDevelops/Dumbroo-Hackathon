@@ -72,6 +72,9 @@ def test_t02_three_distinct_agents_94_81_to_87_5_and_94_71_to_82_5_route_unchang
     # Explicit handoff from upstream workers to independent reviewer
     handoff_types = [h["message_type"] for h in d1["handoffs"]]
     assert "review_requested" in handoff_types
+    control = client.get(f"/api/civitas/mission-control/{d1['mission']['mission_id']}")
+    assert control.status_code == 200
+    assert control.json()["inbox_messages"] == d1["inbox_messages"]
 
     analyze_1 = next(a for a in d1["assignments"] if a["task_key"] == "analyze_data")
     route_1 = next(a for a in d1["assignments"] if a["task_key"] == "evaluate_route")
@@ -218,7 +221,11 @@ def test_model_interpretation_success_validates_actions_and_labels_model_backed(
         },
         latency_ms=42.0,
     )
-    with patch("backend.civitas.mission_engine.call_provider_json", return_value=fake_result):
+    worker = ProviderJSONResult(
+        provider="ollama", actual_model="qwen2.5:7b", raw_content="{}",
+        parsed={"answer": "Attendance mean is 87.5%."}, latency_ms=36.0,
+    )
+    with patch("backend.civitas.mission_engine.call_provider_json", side_effect=[fake_result, worker, worker]) as calls:
         res = client.post(
             "/api/civitas/missions",
             json={
@@ -235,6 +242,10 @@ def test_model_interpretation_success_validates_actions_and_labels_model_backed(
     assert detail["mission"]["interpretation_mode"] == "model_backed"
     assert detail["mission"]["interpretation_provider"] == "ollama"
     assert detail["mission"]["interpretation_model"] == "qwen2.5:7b"
+    assert calls.call_count == 3
+    assert "csv_inspect" in calls.call_args_list[1].kwargs["user_prompt"]
+    assert "Attendance mean is 87.5%" in calls.call_args_list[2].kwargs["user_prompt"]
+    assert all(a["output_data"]["model_work"]["latency_ms"] == 36 for a in detail["assignments"])
 
 
 def test_t05_scope_revision_preserves_unaffected_work_and_capability_gap_distinction(tmp_path: Path):

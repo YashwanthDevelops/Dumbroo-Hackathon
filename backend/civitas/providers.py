@@ -8,9 +8,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import httpx
+from pydantic_core import from_json
 
 from backend.civitas.runtime_models import (
     BenchmarkCheckResult,
@@ -26,7 +27,7 @@ from backend.civitas.runtime_models import (
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_COMPATIBLE_MODEL = "gpt-4o-mini"
 
 
@@ -85,7 +86,7 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
 
 def _optional_provider_statuses() -> list[OptionalProviderStatus]:
     openai_key = bool((os.getenv("OPENAI_API_KEY") or "").strip())
-    gemini_key = bool((os.getenv("GEMINI_API_KEY") or "").strip())
+    gemini_key = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
     compat_key = bool((os.getenv("OPENAI_COMPATIBLE_API_KEY") or "").strip())
     compat_url = (os.getenv("OPENAI_COMPATIBLE_BASE_URL") or "").strip() or None
     compat_model = (os.getenv("OPENAI_COMPATIBLE_MODEL") or DEFAULT_COMPATIBLE_MODEL).strip()
@@ -116,11 +117,11 @@ def _optional_provider_statuses() -> list[OptionalProviderStatus]:
             configured=gemini_key,
             default_model=os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
             base_url="https://generativelanguage.googleapis.com/v1beta",
-            credential_env_vars=["GEMINI_API_KEY"],
+            credential_env_vars=["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             summary=(
-                "Server-side GEMINI_API_KEY configured."
+                "Server-side Google Gemini API key configured."
                 if gemini_key
-                else "Not configured. Set GEMINI_API_KEY on the server to enable."
+                else "Not configured. Set GOOGLE_API_KEY or GEMINI_API_KEY on the server to enable."
             ),
         ),
         OptionalProviderStatus(
@@ -138,10 +139,48 @@ def _optional_provider_statuses() -> list[OptionalProviderStatus]:
     ]
 
 
+def _api_model_names(status: OptionalProviderStatus, timeout: float) -> list[str]:
+    """List text generation models without sending prompts or exposing credentials."""
+    if not status.configured or status.provider == "keyless" or not status.base_url:
+        return []
+    key = next((os.getenv(var, "").strip() for var in status.credential_env_vars
+                if os.getenv(var, "").strip()), "")
+    gemini = status.provider == "gemini"
+    headers = {"x-goog-api-key": key} if gemini else {"Authorization": f"Bearer {key}"}
+    names: list[str] = []
+    deadline = time.monotonic() + timeout
+    token = None
+    try:
+        while time.monotonic() < deadline:
+            params = {"pageSize": 1000} if gemini else {}
+            if token:
+                params["pageToken"] = token
+            response = httpx.get(status.base_url.rstrip("/") + "/models", headers=headers,
+                                 params=params, timeout=max(.1, deadline - time.monotonic()))
+            response.raise_for_status()
+            payload = response.json()
+            for item in payload.get("models" if gemini else "data", []):
+                if gemini and "generateContent" not in item.get("supportedGenerationMethods", []):
+                    continue
+                name = str(item.get("name" if gemini else "id") or "").removeprefix("models/")
+                if not name or re.search(r"embed|tts|audio|image|realtime|transcrib|moderation|whisper|dall-e|robotics|computer-use|deep-research", name, re.I):
+                    continue
+                if status.provider == "openai" and not name.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-", "ft:")):
+                    continue
+                names.append(name)
+            token = payload.get("nextPageToken") if gemini else None
+            if not token:
+                break
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    return sorted(set(names), key=lambda name: (name != status.default_model, name)) or [status.default_model]
+
+
 def discover_models(
     *,
     ollama_url: str | None = None,
     probe_timeout: float = 3.0,
+    include_api: bool = False,
 ) -> ModelDiscoveryReport:
     url = (ollama_url or get_ollama_url()).rstrip("/")
     models: list[DiscoveredModel] = []
@@ -172,14 +211,46 @@ def discover_models(
     except Exception as exc:
         ollama_error = f"Ollama unreachable at {url}: {exc}"
 
+    providers = _optional_provider_statuses()
+    if include_api:
+        for status in providers:
+            for name in _api_model_names(status, probe_timeout):
+                models.append(DiscoveredModel(name=name, provider=status.provider))
+
     return ModelDiscoveryReport(
         checked_at=_utc_now(),
         ollama_url=url,
         ollama_available=ollama_available,
         ollama_error=ollama_error,
-        models=models,
-        optional_providers=_optional_provider_statuses(),
+        models=sorted(models, key=lambda m: (m.name != "qwen3:1.7b", m.size_bytes or 10**18)),
+        optional_providers=providers,
     )
+
+
+def _read_agent_stream(response: httpx.Response, publish: Callable[[str], None]) -> dict[str, Any]:
+    """Forward only decoded answer text. The terminal frame owns the usage counters."""
+    content = ""
+    last = ""
+    for line in response.iter_lines():
+        if not line.strip():
+            continue
+        frame = json.loads(line)
+        if not isinstance(frame, dict) or frame.get("error"):
+            raise ProviderError("provider_error", str(frame.get("error") if isinstance(frame, dict) else "Invalid Ollama frame"))
+        content += (frame.get("message") or {}).get("content") or ""
+        try:
+            partial = from_json(content, allow_partial="trailing-strings")
+        except ValueError:
+            partial = None  # A JSON escape or multibyte character can span chunks.
+        answer = partial.get("answer") if isinstance(partial, dict) else None
+        if isinstance(answer, str) and answer != last:
+            publish(answer)
+            last = answer
+        if frame.get("done"):
+            if frame.get("done_reason") == "length":
+                raise ProviderError("malformed_output", "Agent response exceeded its generation limit.")
+            return {**frame, "message": {"content": content}}
+    raise ProviderError("unavailable", "Ollama disconnected before the agent completed its response.")
 
 
 def _call_ollama_json(
@@ -189,6 +260,7 @@ def _call_ollama_json(
     user_prompt: str,
     timeout_seconds: float,
     ollama_url: str | None = None,
+    on_answer: Callable[[str], None] | None = None,
 ) -> ProviderJSONResult:
     url = (ollama_url or get_ollama_url()).rstrip("/")
     t0 = time.perf_counter()
@@ -203,7 +275,21 @@ def _call_ollama_json(
         ],
     }
     try:
-        resp = httpx.post(f"{url}/api/chat", json=body, timeout=timeout_seconds)
+        if on_answer is not None:
+            body.update(stream=True, format={
+                "type": "object", "properties": {"answer": {"type": "string"}},
+                "required": ["answer"], "additionalProperties": False,
+            })
+            with httpx.stream("POST", f"{url}/api/chat", json=body, timeout=timeout_seconds) as resp:
+                if resp.status_code >= 400:
+                    resp.read()
+                else:
+                    try:
+                        data = _read_agent_stream(resp, on_answer)
+                    except ValueError as exc:
+                        raise ProviderError("malformed_output", f"Invalid Ollama stream: {exc}") from exc
+        else:
+            resp = httpx.post(f"{url}/api/chat", json=body, timeout=timeout_seconds)
     except httpx.TimeoutException as exc:
         elapsed = (time.perf_counter() - t0) * 1000.0
         raise ProviderError(
@@ -234,7 +320,8 @@ def _call_ollama_json(
         )
 
     try:
-        data = resp.json()
+        if on_answer is None:
+            data = resp.json()
     except ValueError as exc:
         raise ProviderError(
             "malformed_output",
@@ -379,12 +466,18 @@ def _call_gemini_json(
         "generationConfig": {"responseMimeType": "application/json"},
     }
     try:
-        resp = httpx.post(
-            endpoint,
-            params={"key": api_key},
-            json=body,
-            timeout=timeout_seconds,
-        )
+        for attempt in range(3):
+            remaining = timeout_seconds - (time.perf_counter() - t0)
+            if remaining <= 0:
+                raise httpx.TimeoutException("Gemini request deadline exceeded")
+            resp = httpx.post(endpoint, params={"key": api_key}, json=body, timeout=remaining)
+            if resp.status_code != 503 or attempt == 2:
+                break
+            retry_after = resp.headers.get("Retry-After", "")
+            delay = int(retry_after) if retry_after.isdecimal() and len(retry_after) < 10 else 2 ** attempt
+            if delay > 8 or time.perf_counter() - t0 + delay >= timeout_seconds:
+                break
+            time.sleep(delay)
     except httpx.TimeoutException as exc:
         elapsed = (time.perf_counter() - t0) * 1000.0
         raise ProviderError(
@@ -401,6 +494,13 @@ def _call_gemini_json(
         ) from exc
 
     elapsed = (time.perf_counter() - t0) * 1000.0
+    if resp.status_code == 503:
+        raise ProviderError(
+            "unavailable",
+            "Gemini is busy. Please try again in a moment.",
+            latency_ms=elapsed,
+            actual_model=model,
+        )
     if resp.status_code >= 400:
         raise ProviderError(
             "provider_error",
@@ -440,6 +540,13 @@ def _call_gemini_json(
     )
 
 
+def default_ollama_model(ollama_url: str | None = None) -> str:
+    discovery = discover_models(ollama_url=ollama_url)
+    if not discovery.ollama_available or not discovery.models:
+        raise ProviderError("unavailable", discovery.ollama_error or "No Ollama models are installed locally.")
+    return discovery.models[0].name
+
+
 def call_provider_json(
     *,
     provider: ProviderKind,
@@ -448,26 +555,20 @@ def call_provider_json(
     user_prompt: str,
     timeout_seconds: float = 60.0,
     ollama_url: str | None = None,
+    on_answer: Callable[[str], None] | None = None,
 ) -> ProviderJSONResult:
     """Execute a genuine live provider JSON call using server-side credentials only.
 
     Never substitutes recorded output on failure.
     """
     if provider == "ollama":
-        resolved_model = (model or "").strip()
-        if not resolved_model:
-            discovery = discover_models(ollama_url=ollama_url)
-            if not discovery.ollama_available or not discovery.models:
-                raise ProviderError(
-                    "unavailable",
-                    discovery.ollama_error or "No Ollama models are installed locally.",
-                )
-            resolved_model = discovery.models[0].name
+        resolved_model = (model or "").strip() or default_ollama_model(ollama_url)
         return _call_ollama_json(
             model=resolved_model,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             timeout_seconds=timeout_seconds,
+            on_answer=on_answer,
             ollama_url=ollama_url,
         )
 
@@ -509,11 +610,11 @@ def call_provider_json(
         )
 
     if provider == "gemini":
-        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+        api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
         if not api_key:
             raise ProviderError(
                 "not_configured",
-                "Gemini is not configured on the server. Set GEMINI_API_KEY in server environment.",
+                "Gemini is not configured on the server. Set GOOGLE_API_KEY or GEMINI_API_KEY in server environment.",
             )
         resolved_model = (model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
         return _call_gemini_json(

@@ -21,6 +21,7 @@ __pycache__/
 node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo
+vercel-dist/
 
 # Environment & OS
 .env

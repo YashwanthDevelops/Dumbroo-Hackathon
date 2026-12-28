@@ -22,3 +22,4 @@ three-witnesses = "backend.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"

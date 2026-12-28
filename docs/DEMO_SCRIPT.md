@@ -3,7 +3,7 @@
 **Setup before recording:**
 1. Start backend: `.venv/Scripts/uvicorn backend.api.app:app --host 127.0.0.1 --port 8000`
 2. Start frontend: `cd frontend && npm run dev`
-3. Open `http://127.0.0.1:5173` at `1440×900` or `1920×1080`. Confirm top bar shows **`Recorded AI (Keyless)`**.
+3. Open `http://127.0.0.1:5173` at `1440×900` or `1920×1080`. Send "Analyze September attendance and check the school bus route." Show the signed assignments, the independent review of 87.5% and **Candidate selection**. Explain that these are local tool workers. Switch to **Network** for the separate reference exercise and confirm **Recorded AI (Keyless)**.
 
 ---
 
@@ -30,9 +30,9 @@
    - **Fake Praise / Sybil + Repeated Receipt (AE11):** 5 same-owner aliases and duplicate receipt rejected (`-10`); contrast with `control_fresh_obligation` (`+5` once).
    - **False Completion (AE12):** Authentic westbound evidence rejected for eastbound obligation (`-20`); contrast with **Honest Uncertainty** (`0` credit, `0` penalty).
 
-## Beat 4 — Controlled 6×8 Comparison Workbench (3:00 – 3:40)
+## Beat 4 — Controlled 8×8 Comparison Workbench (3:00 – 3:40)
 
 1. Switch top bar to **`Compare`**.
-2. Show the 6-strategy × 8-scenario matrix (`48` runs) with raw counts and denominators:
+2. Show the 8-strategy × 8-scenario matrix (`64` runs) with raw counts and denominators:
    - **Three Witnesses (`7/7` supported, `0/8` unsupported, `8/8` policy)** vs **Report Majority (`0/7`, `5/8` unsupported)**, **Highest Rep (`3/7`)**, and **Capability Only (`6/7`, fails revoked access)**.
    - Call out the **honest `8/8` tie** with the equal-access Centralized baseline and the **`1/8` factual error** on **Concealed Common Error** (clicking that cell reveals the hidden shared upstream fault after evaluation).

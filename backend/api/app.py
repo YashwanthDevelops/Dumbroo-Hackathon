@@ -4,8 +4,29 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
+
+def _load_local_dotenv() -> None:
+    """Load key=value pairs from repo-root .env without overriding existing env vars."""
+    env_path = Path(__file__).resolve().parents[2] / ".env"
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and val:
+            os.environ.setdefault(key, val)
+
+
+_load_local_dotenv()
+
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.ai.adapter import get_ai_runtime_status
@@ -203,13 +224,23 @@ def create_app(db_path: str | None = None) -> FastAPI:
         version="0.2.0",
         description="Civitas persistent agent network and Three Witnesses, One Source reference API.",
     )
+    default_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    extra_origins = [
+        o.strip()
+        for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+        if o.strip()
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=default_origins + extra_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.get("/api/health")
+    def health_check() -> dict[str, str]:
+        return {"status": "ok"}
 
     engine = InvestigationEngine()
     attack_lab = AttackLabEngine()
@@ -309,9 +340,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
         permission: str | None = Query(default=None),
         availability: str | None = Query(default=None),
         kind: str | None = Query(default=None),
+        directory_only: bool = Query(default=False),
     ) -> list[AgentRecord]:
         try:
-            return civitas.search_agents(
+            agents = civitas.search_agents(
                 workspace_id=workspace_id,
                 q=q,
                 agent_owner=agent_owner,
@@ -320,6 +352,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 availability=availability,
                 kind=kind,
             )
+            if directory_only:
+                temporary = {item.agent_id for item in mission_store.list_specialists()
+                             if item.is_temporary and not item.promoted}
+                agents = [agent for agent in agents if agent.agent_id not in temporary
+                          and not (agent.is_sample and agent.agent_id.startswith("agt_edu_"))]
+            return agents
         except CivitasNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -371,8 +409,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
     # Civitas AI Runtime, Model Discovery, Benchmark & Playground (Issue #11)
     # ------------------------------------------------------------------
     @app.get("/api/civitas/runtime/models", response_model=ModelDiscoveryReport)
-    def runtime_discover_models(probe_timeout: float = Query(default=3.0, ge=0.5, le=15.0)) -> ModelDiscoveryReport:
-        return discover_models(probe_timeout=probe_timeout)
+    def runtime_discover_models(probe_timeout: float = Query(default=3.0, ge=0.5, le=15.0), include_api: bool = False) -> ModelDiscoveryReport:
+        return discover_models(probe_timeout=probe_timeout, include_api=include_api)
 
     @app.post("/api/civitas/runtime/benchmark", response_model=ModelBenchmarkReport)
     def runtime_benchmark_model(req: BenchmarkRequest) -> ModelBenchmarkReport:
@@ -594,6 +632,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except CivitasError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/civitas/missions/{mission_id}/tokens")
+    def stream_agent_answers(mission_id: str) -> StreamingResponse:
+        if mission_store.get_mission(mission_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown mission")
+        return StreamingResponse(
+            missions.agent_streams.subscribe(mission_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/civitas/missions/{mission_id}", response_model=MissionDetail)
     def get_mission(
@@ -1070,6 +1118,29 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.post("/api/comparison/run", response_model=ComparisonReport)
     def run_comparison() -> ComparisonReport:
         return comparison_engine.run_comparison()
+
+    # ------------------------------------------------------------------
+    # Production SPA serving (serves frontend/dist when built)
+    # ------------------------------------------------------------------
+    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    index_html = frontend_dist / "index.html"
+    if index_html.is_file():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(status_code=404, detail="API route not found")
+            candidate = (frontend_dist / full_path).resolve()
+            try:
+                candidate.relative_to(frontend_dist.resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail="Not found") from exc
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index_html)
 
     return app
 

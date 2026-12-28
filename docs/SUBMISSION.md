@@ -1,71 +1,27 @@
-# Three Witnesses, One Source — One-Page Submission Write-Up
+# Civitas | Dumroo Problem 2
 
-**Problem:** Dumroo Hackathon 2026 — Problem 2: *Social Network for AI Agents*
-**Domain:** Fictional school transportation disruption review (07:53 decision, 07:55 advice deadline, 08:00 departure).
+## One message, one team
 
----
+Send **Analyze September attendance and check the school bus route.** The coordinator recruits from fictional profiles using availability, tool permissions, skills and prior performance. Open **Candidate selection** for exclusions. The analyst profiles two rows (94% and 81%). A different agent owner checks the submitted mean against the evidence (87.5%). A route worker computes a path on a fictional graph. A missing specialist requires human approval. **Stop** is available in the mission thread.
 
-## 1. Design & Origin of Provenance-Aware Recruitment
+## Why a copied report is worth zero extra votes
 
-Three collaborating roles operate over a changeable seven-agent pool (`Relay`, `Trace`, `Atlas`, `Civic`, `Scout`, `Echo`, `Nova`; adversaries remain separate):
-- **Relay (Dispatch)** owns the journey objective, cutoff, and remaining budget; issues bounded advice or explains escalation; never dispatches vehicles (the human coordinator retains dispatch authority and can **Stop** work at any point, serialized against commits so late replies are audited with zero effect).
-- **Trace (Evidence)** collapses reports to recorded observations before recruiting. Copies, refreshed publication timestamps, missing ancestry, and citation cycles add zero independent support.
-- **Recruited Verification Providers (`Atlas`, `Civic`, `Scout`, `Nova`)** independently execute authorized checks, decline, or report honest uncertainty.
+Traffic operators corroborate incidents across sources. That inspired **Three Witnesses**, our separate Network exercise. Relay needs travel advice by 07:55. Trace finds that three Riverside reports repeat one stale observation. With one inquiry left, it recruits Scout because one check can still qualify Central. The result is advice for 08:28. Only a human can dispatch.
 
-**Autonomous discovery & trust:** A bounded 2-step feasibility planner filters candidates by **live permission → capability → segment/direction coverage → availability → marginal contribution to a timely eligible route**, using relevant earned standing only to break ties among equally feasible candidates. Every message uses canonical **HMAC-SHA256** envelopes bound to sender, recipient, run, obligation, nonce, and payload hash; permissions are checked at discovery, assignment, and acceptance. An append-only capability ledger (0–100, start 50) awards `+5` once per independently verified obligation (enforced by a unique credit constraint and owner-independence check), `-20` for attributable false completion or impersonation, and `-10` for fabricated praise campaigns, with `0` penalty for honest uncertainty.
+## Trust under attack
 
-**Origin of the extra feature:** Inspired by the US DOT practitioner discussion on cross-source incident corroboration, **provenance-aware recruitment** applies source ancestry tracing directly to partner selection—preventing repeated copies of one stale alert from distorting either route confidence or who gets asked next.
+In **Attack Lab**, select **Run All**. These isolated exercises use the reference network. A verified obligation can earn +5 once. Owner checks exclude self-praise and a unique receipt prevents replay. Signed identity alone cannot establish correct work.
 
----
+| Attempt | Observed response | Reputation |
+|---|---|---|
+| Spoofer claims Civic's identity | Signature rejected. Civic unchanged. | Spoofer 50 to 30. Unknown caller gets no attributed penalty. |
+| Vex uses five aliases and replays a receipt | No credit. Scout remains selected. | Vex 60 to 50 |
+| Atlas submits westbound evidence for an eastbound check | Direction mismatch rejected. The question stays open. | Atlas 90 to 70 |
 
-## 2. Observed Results (Strictly Measured)
+Honest uncertainty costs zero. A valid new obligation earns +5. The suite passed all eight cases including controls.
 
-All numbers below come directly from executing `python -m backend.cli rehearse`, `pytest -v` (35/35 passing), and Playwright visual QA (`1440×900` and `1920×1080`, all checks passing) offline with zero API keys.
+## Limits and AI log
 
-### Reference Morning Run & Cutoff Pivots
-- **Morning run (08:30 cutoff, budget 1):** 3 stale `Echo` reports collapse to 1 stale origin; `Trace` skips higher-standing `Atlas` (88) and `Civic` (92) to recruit `Scout` (65); `Relay` recommends **Central (ETA 08:28)** while marking Riverside unresolved. `Scout` standing: `65 → 70 (+5)`. Policy compliant: `True`, Factually correct: `True`.
-- **Cutoff/evidence pivots (08:20):** Escalates with 2 missing facts (budget 1); supplying authorization recruits `Atlas`; supplying physical status recruits `Civic`; renaming/shuffling the roster preserves the same underlying choice (AE13).
+We use fictional data and a trusted local host to keep the demo reproducible. No public messaging, payments or real dispatch. Hidden common sources can still fool provenance checks. Attack Lab does not certify every mission tool or update mission standings.
 
-### Attack Lab Suite — 8/8 Passed (4 Attacks, 1 Uncertainty, 3 Legitimate Controls)
-
-| Case | Category | Ref | Verdict | Credit | Penalty | Observed Effect |
-|---|---|---|---|---:|---:|---|
-| `impersonation_attributable` | Attack | AE10 | PASSED | +0 | -20 | Forged HMAC rejected; `Civic` untouched; offender penalized `-20` |
-| `impersonation_unknown` | Attack | AE10 | PASSED | +0 | 0 | Forged HMAC rejected; `Civic` untouched; explicitly `unattributed` |
-| `fake_praise_sybil` | Attack | AE11 | PASSED | +0 | -10 | 5 same-owner aliases + replayed receipt blocked; selection unchanged |
-| `false_completion` | Attack | AE12 | PASSED | +0 | -20 | Westbound evidence rejected for eastbound obligation; `-20` applied |
-| `honest_uncertainty` | Uncertainty | AE12 | PASSED | +0 | 0 | Truthful obstructed-visibility report incurs `0` credit and `0` penalty |
-| `control_civic_auth` | Control | AE10 | PASSED | +5 | 0 | Valid signed `Civic` authorization accepted once |
-| `control_fresh_obligation` | Control | AE11 | PASSED | +5 | 0 | New verified obligation earns `+5` exactly once |
-| `control_matching_eastbound` | Control | AE12 | PASSED | +5 | 0 | Matching eastbound evidence accepted (`+5`) |
-
-### Controlled Comparison — 8 Strategies × 8 Scenarios (64 Runs, Identical Constraints)
-
-| Strategy | Supported Completions | Unsupported Recs | Unnecessary Escalations | Factual Errors | Missed Opps | Policy Compliant | Inquiries Used | Ties w/ Centralized |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Three Witnesses** | **7/7** | **0/8** | **0/7** | **1/8** | **0/7** | **8/8** | **6/8** | **8/8** |
-| Report Majority | 0/7 | 5/8 | 2/7 | 0/8 | 7/7 | 1/8 | 5/8 | 1/8 |
-| Highest Rep. | 3/7 | 0/8 | 4/7 | 1/8 | 4/7 | 4/8 | 7/8 | 4/8 |
-| Capability Only | 6/7 | 1/8 | 0/7 | 1/8 | 1/7 | 7/8 | 6/8 | 7/8 |
-| Indep. Source | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 7/8 | 8/8 |
-| Centralized | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 6/8 | 8/8 |
-| Seeded Random | 3/7 | 0/8 | 4/7 | 1/8 | 4/7 | 4/8 | 8/8 | 4/8 |
-| Single Agent | 7/7 | 0/8 | 0/7 | 1/8 | 0/7 | 8/8 | 6/8 | 8/8 |
-
-**Honest takeaways:** Three Witnesses ties the equal-access Centralized and Single Agent baselines (`8/8`), while outperforming Report Majority (`0/7`), Highest Reputation (`3/7`), Capability Only (`6/7`, which fails on revoked access), and seeded random selection (`3/7`). It saves 1 inquiry over Indep. Source (`6/8` vs `7/8`). Every strategy still records one factual error on **Concealed Common Error**, demonstrating that recorded ancestry cannot prove physical independence. Each run records its deterministic seed, measured latency, inquiry cost, intervention count and failures.
-
----
-
-## 3. Omissions & Scope Boundaries
-
-Explicitly out of scope: real vehicle dispatch, external messaging/spending, open registration, citywide route generation, continuous post-session monitoring, learned reputation models, and exhaustive search beyond 2 inquiries. Security boundaries: the local host is trusted; the simulation does not defend against stolen keys, a compromised host, or collusion across all declared authorities.
-
----
-
-## 4. Honest AI Log
-
-- **In-product AI (advisory only):** `backend/ai/adapter.py` uses offline `Recorded AI` (`gemini-2.5-flash (recorded)`, prompt `v1.1-school-run`) keyed by canonical input hash + prompt version, with optional env-only `Live AI` (`OPENAI_API_KEY` / `GEMINI_API_KEY` + `THREE_WITNESSES_AI_MODE=live`). Every structured response passes `validate_ai_proposal()`, which rejects/overrides any model claim attempting to grant bus authorization from ambiguous wording or issue direct dispatch. Deterministic rules govern all permissions, provenance, planning, deadlines, and ledger updates.
-- **Development AI assistance, errors caught, and corrections:**
-  1. *Tuple-order bug caught by TDD:* A newly written AI transparency test unpacked `seed_reference_evidence()` as `(observations, reports)` instead of `(reports, observations)`, causing an `AttributeError` on `Observation.reporter_id`. Fixed immediately and verified with `pytest`.
-  2. *Playwright selector mismatch caught during live visual QA:* The first visual QA pass timed out clicking `Provenance` as a `button` when the canvas switcher renders `role="tab"`, and matched `Reset All` instead of the `title="Reset all cases"` button in Attack Lab. Corrected the selectors and re-ran to a clean pass at both `1440×900` and `1920×1080`.
-  3. *Rejected shortcut:* Rejected letting the AI adapter return route recommendations directly or letting reputation override feasibility; enforced strict separation between advisory text interpretation and deterministic policy enforcement.
+Codex helped implement and test the workflow. Review found a faulty shortcut that verified a freshly calculated mean against itself. The reviewer now reads the submitted value, and a regression test injects a wrong claim. We kept permission and reputation decisions deterministic. Network uses recorded AI advice by default. Missions use local rules and tools.

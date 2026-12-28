@@ -12,31 +12,19 @@ async function main() {
     const health = await fetch(`${API_URL}/api/ai/status`);
     if (!health.ok) throw new Error(`Backend not reachable: ${health.status}`);
 
-    // 2. Open frontend and navigate to Verification -> Attack Lab
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-
-    // Click "Trust & Review" tab in top navigation
-    const verifBtn = page.getByRole('button', { name: /trust & review/i }).first();
-    await verifBtn.click();
-    await page.waitForTimeout(500);
-
-    // Click Attack Lab subtab inside CivitasVerificationView (last match, not TopBar)
-    const attackLabBtn = page.getByRole('button', { name: /attack lab/i }).last();
-    await attackLabBtn.click();
-    await page.waitForTimeout(500);
-
-    // 3. Click "Run All 3 Together" in Isolated Mission Attack Proof Suite
-    const runAllBtn = page.getByRole('button', { name: /run all 3 together/i });
-    await runAllBtn.click();
-
-    // Wait for DEFENDED badge and ordinary_workspace_unchanged=true
-    await page.getByText('ordinary_workspace_unchanged=true').waitFor({ timeout: 15000 });
+    await page.getByLabel('Execution mode').selectOption('keyless');
+    await page.getByLabel('Mission message composer').fill('Analyze fictional September attendance.');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByRole('tab', { name: 'Attack Lab' }).click();
+    await page.getByRole('button', { name: /run all 3 attacks/i }).click();
+    await page.locator('[data-attack-report]').waitFor({ timeout: 15000 });
     const bodyText = await page.locator('body').innerText();
 
     const assertions = [
       ['DEFENDED badge rendered', bodyText.includes('DEFENDED')],
-      ['Ordinary workspace unchanged', bodyText.includes('ordinary_workspace_unchanged=true')],
-      ['Adversaries isolated', bodyText.includes('adversaries_isolated=true')],
+      ['Ordinary workspace unchanged', bodyText.includes('Workspace unchanged')],
+      ['Adversaries isolated', bodyText.includes('Adversaries isolated')],
       ['Attack 1 Impersonation rendered', bodyText.includes('Attack 1')],
       ['Attack 2 Fabricated Praise rendered', bodyText.includes('Attack 2')],
       ['Attack 3 Bad Work rendered', bodyText.includes('Attack 3')],

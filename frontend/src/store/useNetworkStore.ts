@@ -97,7 +97,7 @@ export const useNetworkStore = create<NetworkStore>((set, get) => ({
   envelopes: [],
   evaluation: null,
   selectedAgentId: "trace",
-  activeMode: "network",
+  activeMode: "home",
   canvasView: "graph",
   inspectorTab: "agent",
   logsOpen: true,

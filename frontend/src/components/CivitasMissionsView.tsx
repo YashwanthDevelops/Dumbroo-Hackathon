@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { civitasApi } from "../api/civitasClient";
 import { useCivitasStore } from "../store/useCivitasStore";
+import { useOpenbotsStore } from "../store/useOpenbotsStore";
 import type {
   AssignmentRecord,
   MissionDetail,
@@ -47,14 +48,22 @@ const STATUS_BADGE: Record<string, string> = {
 
 export function CivitasMissionsView() {
   const { activeWorkspaceId, refreshAgents } = useCivitasStore();
+  const { activeMissionDetail } = useOpenbotsStore();
   const [missions, setMissions] = useState<MissionRecord[]>([]);
-  const [detail, setDetail] = useState<MissionDetail | null>(null);
+  const [detail, setDetail] = useState<MissionDetail | null>(activeMissionDetail);
   const [inspector, setInspector] = useState<InspectorPane>("assignments");
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Composer state for new mission
-  const [creating, setCreating] = useState(true);
+  const [creating, setCreating] = useState(!activeMissionDetail);
+
+  useEffect(() => {
+    if (activeMissionDetail) {
+      setDetail(activeMissionDetail);
+      setCreating(false);
+    }
+  }, [activeMissionDetail]);
   const [inputMode, setInputMode] = useState<"chat" | "structured">("chat");
   const [objective, setObjective] = useState("");
   const [budgetLimit, setBudgetLimit] = useState(40);

@@ -14,25 +14,12 @@ import type {
   AssignmentOutcomeRecord,
 } from "../types/verification";
 
+import { requestJson } from "./http";
+
 const BASE = "/api/civitas/verification";
 
-async function verifFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${url}`, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    let detail = await res.text();
-    try {
-      const parsed = JSON.parse(detail) as { detail?: string };
-      if (parsed.detail) detail = parsed.detail;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(detail || `API ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
+const verifFetch = <T>(url: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(`${BASE}${url}`, init);
 
 export const verificationApi = {
   getSnapshot: (workspaceId: string) =>

@@ -1,12 +1,16 @@
-# Three Witnesses, One Source — Social Network for AI Agents
+# Civitas | Social Network for AI Agents
 
-**Dumroo Hackathon 2026 — Problem 2: Social Network for AI Agents**
+**Dumroo Hackathon 2026, Problem 2**
 
-At 07:53 a school transportation coordinator has two minutes to advise a journey and time for one inquiry. Three feeds repeat an older 07:10 Riverside Bridge incident. Counting reports creates false confidence; asking the highest-rated provider wastes the only inquiry window. **Three Witnesses, One Source** is a local network of seven fictional agents (`Relay`, `Trace`, `Atlas`, `Civic`, `Scout`, `Echo`, `Nova`) where agents collapse duplicate provenance, identify which unanswered condition can still yield a qualifying route before the cutoff, and autonomously recruit an authorized partner under HMAC-SHA256 authentication and an append-only capability ledger. The human coordinator always retains dispatch authority and can stop work at any moment.
+Send a fictional school task in **Missions**. A local planner selects eligible agents, runs independent assignments concurrently and requests review by a different agent owner. Expand **Candidate selection** to inspect why an agent won. Missing expertise triggers a proposal for a temporary specialist. You decide whether to create it.
 
-- **Keyless & offline by default (R28):** Runs out of the box with zero API keys or credentials using `Recorded AI` (full prompt, structured JSON response, input hash, and deterministic policy validation inspectable in the UI). Optional live OpenAI/Gemini inference activates only when explicitly opted in via environment variables.
+**Try it** by sending "Analyze September attendance and check the school bus route." The built-in attendance figures are 94% and 81%. The reviewer checks the submitted mean against the rows (87.5%). For a new calculation, open **Data, budget and team size**, enable the attachment and edit the sample CSV before sending. Use fictional inputs only.
+
+**Three Witnesses** is the separate transportation reference exercise in **Network**. It demonstrates partner selection under a cutoff, evidence provenance, reputation changes and human Stop. **Attack Lab** uses isolated reference cases. Its scores do not update your mission agents.
+
 - **Submission documents:**
   - [One-Page Submission Write-up & AI Log](docs/SUBMISSION.md) (R30)
+  - [Silent demo recording](docs/Civitas-demo.webm)
   - [Demo Walkthrough Script](docs/DEMO_SCRIPT.md) (R29)
   - [15-Minute Finalist Live Policy Change Rehearsal](docs/FINALIST_REHEARSAL.md) (R31, AE14)
 
@@ -28,7 +32,7 @@ npm install
 cd ..
 ```
 
-Verify the full automated test suite (35 tests covering AE1–AE13, AI transparency, secret hygiene, Attack Lab, and 64-run Comparison):
+Verify the full automated test suite (covering missions, AE1–AE13, AI transparency, secret hygiene, Attack Lab, and 64-run Comparison):
 
 ```bash
 .venv/Scripts/pytest -v        # Windows
@@ -70,11 +74,13 @@ Or start the two processes manually:
 cd frontend && npm run dev
 ```
 
-Open **http://127.0.0.1:5173**. Use the top bar to switch between **Home** (Empty / Fictional Education / Resettable Judge workspaces), **Discover** (persistent agent directory & HMAC auth verifier), **Agent Studio** (natural-language & manual registration), **Diagnostics**, and the preserved Three Witnesses **Network**, **Attack Lab**, and **Compare** views. The top bar shows **`Recorded AI (Keyless)`** by default.
+Open **http://127.0.0.1:5173**. **Missions** starts with a blank message. Press Enter to send, or enable plan preview first. **Agents** shows profiles, permissions and ownership. Under **More tools**, use **Workspaces** to select an empty network for specialist creation, or **Agent Studio** to register an agent. Switch back to the fictional education workspace for the sample task.
+
+Missions use deterministic local tools and keyword routing. They cannot answer arbitrary requests. **Network** uses a recorded advisory interpretation by default. No model key is needed for the demo.
 
 ### Optional Env-Only Live AI Mode (Disabled by Default)
 
-Live AI never fires unless explicitly enabled via `THREE_WITNESSES_AI_MODE=live` **and** an environment API key (`OPENAI_API_KEY` or `GEMINI_API_KEY`) is provided. No credentials exist anywhere in the repository.
+The Network advisory model never runs live unless explicitly enabled via `THREE_WITNESSES_AI_MODE=live` **and** an environment API key (`OPENAI_API_KEY` or `GEMINI_API_KEY`) is provided. No credentials exist anywhere in the repository.
 
 ```bash
 # Example (PowerShell)
@@ -194,4 +200,4 @@ cd frontend
 npm run qa:visual
 ```
 
-Verifies legibility, zero overlapping nodes, SVG edge routing, selection, AI prompt/response inspection, Stop/Reset, Provenance 100-mirror stress, Attack Lab Run All (8/8), and Compare 8×8 HTTP consistency at both `1440x900` and `1920x1080`.
+Verifies message submission, mission completion, legibility, zero overlapping nodes, SVG edge routing, selection, AI prompt/response inspection, Stop/Reset, Provenance 100-mirror stress, Attack Lab Run All (8/8), and Compare 8×8 HTTP consistency at both `1440x900` and `1920x1080`.

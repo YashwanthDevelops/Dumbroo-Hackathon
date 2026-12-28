@@ -722,6 +722,16 @@ class CivitasMissionStore:
         return a
 
     @_serialized
+    def record_tool_progress(self, assignment: AssignmentRecord, summary: str) -> None:
+        # Publish evidence while Ollama runs, without reviving cancelled or reassigned work.
+        self._conn.execute(
+            """UPDATE civitas_mission_assignments SET output_summary = ?
+               WHERE assignment_id = ? AND status = 'running' AND assigned_agent_id = ? AND plan_version = ?""",
+            (summary, assignment.assignment_id, assignment.assigned_agent_id, assignment.plan_version),
+        )
+        self._conn.commit()
+
+    @_serialized
     def get_assignment(self, assignment_id: str) -> AssignmentRecord | None:
         row = self._conn.execute(
             "SELECT * FROM civitas_mission_assignments WHERE assignment_id = ?",

@@ -173,6 +173,18 @@ def test_follow_up_controls_and_restart_idempotency(tmp_path):
     assert len(ver_state["preserved_task_keys"]) >= 1
     assert any(k.startswith("independent_review_") for k in ver_state["changed_task_keys"])
 
+    detail = client.get(f"/api/civitas/missions/{mid}").json()
+    review = next(a for a in detail["assignments"] if a["task_key"] in ver_state["changed_task_keys"])
+    assert review["status"] in {"reviewed", "blocked"}
+    if review["status"] == "reviewed":
+        assert review["submission_verified"]
+        assert review["assigned_owner"] not in {a["assigned_owner"] for a in created["assignments"]}
+
+    note = "Please retain this decision for audit."
+    client.post(f"/api/civitas/mission-control/{mid}/follow-up", json={"message": note}).raise_for_status()
+    messages = client.get(f"/api/civitas/missions/{mid}").json()["messages"]
+    assert sum(m["content"] == note and m["role"] == "user" for m in messages) == 1
+
     # Stop chart generation
     r_chart = client.post(
         f"/api/civitas/mission-control/{mid}/follow-up",

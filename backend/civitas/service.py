@@ -187,62 +187,26 @@ def parse_natural_language_agent(spec: str) -> dict[str, Any]:
 
 
 def _fictional_education_seed_specs() -> list[dict[str, Any]]:
-    """Fictional school-district network fixtures. Clearly labeled as sample history."""
+    """Research validation 8-agent roster with independent owners for cross-review."""
     return [
         {
-            "agent_id": "agt_edu_relay",
-            "handle": "relay-coord",
-            "display_name": "Relay Coordinator",
-            "agent_owner": "oakridge-ops-fictional",
+            "agent_id": "agt_res_scout",
+            "handle": "scout",
+            "display_name": "Scout",
+            "agent_owner": "discovery-lab",
             "kind": "hybrid",
             "instructions": (
-                "Coordinate fictional Oakridge district continuity inquiries, synthesize verified "
-                "findings, and escalate unresolved gaps to the human coordinator."
+                "Source Discovery specialist. Find primary sources, papers, official documentation, "
+                "and raw datasets relevant to the research claim or topic."
             ),
-            "declared_skills": ["route-planning", "mission-coordination", "policy-research"],
+            "declared_skills": ["source-discovery", "policy-research", "literature-search"],
             "assessed_skills": [
                 SkillAssessment(
-                    skill="mission-coordination",
+                    skill="source-discovery",
                     status="verified",
-                    score=0.92,
+                    score=0.94,
                     assessed_at="2026-12-20T08:00:00+00:00",
-                    evidence_note="Sample benchmark: decomposed 3-school weather continuity plan.",
-                    is_sample=True,
-                )
-            ],
-            "historical_performance": HistoricalPerformance(
-                completed_tasks=4,
-                verified_tasks=4,
-                rejected_tasks=0,
-                success_rate=1.0,
-                is_sample_history=True,
-                sample_note="Seeded fictional education baseline history.",
-                by_capability={
-                    "mission-coordination": CapabilityHistory(completed=4, verified=4, rejected=0)
-                },
-            ),
-            "approved_tools": ["provenance_trace", "route_compute", "school_plan_compute"],
-            "approved_knowledge_collections": ["district_policies_fictional"],
-            "availability": "available",
-        },
-        {
-            "agent_id": "agt_edu_trace",
-            "handle": "trace-provenance",
-            "display_name": "Trace Provenance",
-            "agent_owner": "northstar-audit-fictional",
-            "kind": "computational",
-            "instructions": (
-                "Collapse duplicate mirror reports back to primary origins and surface missing or "
-                "cyclic ancestry without inventing consensus."
-            ),
-            "declared_skills": ["provenance-audit", "independent-verification"],
-            "assessed_skills": [
-                SkillAssessment(
-                    skill="provenance-audit",
-                    status="verified",
-                    score=0.96,
-                    assessed_at="2026-12-21T09:15:00+00:00",
-                    evidence_note="Sample benchmark: collapsed 100 stale mirror reports to 1 origin.",
+                    evidence_note="Verified primary-source retrieval across peer-reviewed and official docs.",
                     is_sample=True,
                 )
             ],
@@ -252,94 +216,33 @@ def _fictional_education_seed_specs() -> list[dict[str, Any]]:
                 rejected_tasks=0,
                 success_rate=1.0,
                 is_sample_history=True,
-                sample_note="Seeded fictional education baseline history.",
+                sample_note="Research validation baseline history.",
                 by_capability={
-                    "provenance-audit": CapabilityHistory(completed=6, verified=6, rejected=0)
+                    "source-discovery": CapabilityHistory(completed=6, verified=6, rejected=0)
                 },
             ),
-            "approved_tools": ["provenance_trace", "evidence_verify"],
-            "approved_knowledge_collections": ["corridor_sensors_fictional"],
+            "approved_tools": ["doc_search", "provenance_trace"],
+            "approved_knowledge_collections": ["district_policies_fictional"],
             "availability": "available",
         },
         {
-            "agent_id": "agt_edu_scout",
-            "handle": "scout-corridor",
-            "display_name": "Scout Corridor",
-            "agent_owner": "meadow-field-fictional",
-            "kind": "computational",
+            "agent_id": "agt_res_skeptic",
+            "handle": "skeptic",
+            "display_name": "Skeptic",
+            "agent_owner": "redteam-research",
+            "kind": "cognitive",
             "instructions": (
-                "Verify school bus stop clearance and physical corridor status within active time windows."
+                "Counter-Evidence & Red Team specialist. Actively hunt for contradictions, "
+                "failed replications, edge cases, confounding variables, and selection bias."
             ),
-            "declared_skills": ["route-planning", "stop-clearance"],
+            "declared_skills": ["counter-evidence", "independent-verification", "bias-detection"],
             "assessed_skills": [
                 SkillAssessment(
-                    skill="stop-clearance",
+                    skill="counter-evidence",
                     status="verified",
-                    score=0.88,
-                    assessed_at="2026-12-22T07:45:00+00:00",
-                    evidence_note="Sample benchmark: verified Central stop clearance within 08:30 cutoff.",
-                    is_sample=True,
-                )
-            ],
-            "historical_performance": HistoricalPerformance(
-                completed_tasks=3,
-                verified_tasks=3,
-                rejected_tasks=0,
-                success_rate=1.0,
-                is_sample_history=True,
-                sample_note="Seeded fictional education baseline history.",
-                by_capability={
-                    "stop-clearance": CapabilityHistory(completed=3, verified=3, rejected=0)
-                },
-            ),
-            "approved_tools": ["stop_clearance_check", "route_compute"],
-            "approved_knowledge_collections": ["fleet_inventory_fictional"],
-            "availability": "available",
-        },
-        {
-            "agent_id": "agt_edu_mina",
-            "handle": "mina-attendance",
-            "display_name": "Mina Attendance Analyst",
-            "agent_owner": "cedar-data-fictional",
-            "kind": "computational",
-            "instructions": (
-                "Profile fictional school attendance CSV datasets, report missing rows explicitly, "
-                "and compute reproducible grouped statistics."
-            ),
-            "declared_skills": ["attendance-analysis", "independent-verification"],
-            "assessed_skills": [],
-            "historical_performance": HistoricalPerformance(
-                completed_tasks=2,
-                verified_tasks=2,
-                rejected_tasks=0,
-                success_rate=1.0,
-                is_sample_history=True,
-                sample_note="Seeded fictional education baseline history.",
-                by_capability={
-                    "attendance-analysis": CapabilityHistory(completed=2, verified=2, rejected=0)
-                },
-            ),
-            "approved_tools": ["csv_inspect", "evidence_verify"],
-            "approved_knowledge_collections": ["attendance_records_fictional"],
-            "availability": "available",
-        },
-        {
-            "agent_id": "agt_edu_civic",
-            "handle": "civic-policy",
-            "display_name": "Civic Transit Authority",
-            "agent_owner": "riverbend-municipal-fictional",
-            "kind": "hybrid",
-            "instructions": (
-                "Check fictional municipal bridge bus authorizations and cite governing district policy memos."
-            ),
-            "declared_skills": ["policy-research", "bus-authorization"],
-            "assessed_skills": [
-                SkillAssessment(
-                    skill="bus-authorization",
-                    status="verified",
-                    score=0.95,
-                    assessed_at="2026-12-23T08:10:00+00:00",
-                    evidence_note="Sample benchmark: verified municipal bus crossing authorization.",
+                    score=0.93,
+                    assessed_at="2026-12-21T09:15:00+00:00",
+                    evidence_note="Surfaced contradicting studies and edge-case failure modes.",
                     is_sample=True,
                 )
             ],
@@ -349,12 +252,228 @@ def _fictional_education_seed_specs() -> list[dict[str, Any]]:
                 rejected_tasks=0,
                 success_rate=1.0,
                 is_sample_history=True,
-                sample_note="Seeded fictional education baseline history.",
+                sample_note="Research validation baseline history.",
                 by_capability={
-                    "bus-authorization": CapabilityHistory(completed=5, verified=5, rejected=0)
+                    "counter-evidence": CapabilityHistory(completed=5, verified=5, rejected=0)
                 },
             ),
-            "approved_tools": ["bus_authorization_check", "doc_search"],
+            "approved_tools": ["doc_search", "evidence_verify"],
+            "approved_knowledge_collections": ["district_policies_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_verifier",
+            "handle": "verifier",
+            "display_name": "Verifier",
+            "agent_owner": "citation-audit",
+            "kind": "computational",
+            "instructions": (
+                "Fact & Citation Checker. Verify that every cited number, quote, date, and "
+                "attribution matches its primary source without distortion."
+            ),
+            "declared_skills": ["citation-verification", "independent-verification", "provenance-audit"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="citation-verification",
+                    status="verified",
+                    score=0.97,
+                    assessed_at="2026-12-22T07:45:00+00:00",
+                    evidence_note="Verified 100% of numerical quotes against primary source tables.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=7,
+                verified_tasks=7,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "citation-verification": CapabilityHistory(completed=7, verified=7, rejected=0)
+                },
+            ),
+            "approved_tools": ["evidence_verify", "provenance_trace"],
+            "approved_knowledge_collections": ["district_policies_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_quant",
+            "handle": "quant",
+            "display_name": "Quant",
+            "agent_owner": "methods-analytics",
+            "kind": "computational",
+            "instructions": (
+                "Data & Methodology Auditor. Evaluate sample sizes, statistical significance, "
+                "reproducibility, and mathematical calculations in attached datasets or claims."
+            ),
+            "declared_skills": ["data-audit", "statistical-analysis", "attendance-analysis"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="data-audit",
+                    status="verified",
+                    score=0.95,
+                    assessed_at="2026-12-22T11:30:00+00:00",
+                    evidence_note="Recomputed summary statistics and flagged underpowered subgroups.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=5,
+                verified_tasks=5,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "data-audit": CapabilityHistory(completed=5, verified=5, rejected=0)
+                },
+            ),
+            "approved_tools": ["csv_inspect", "evidence_verify"],
+            "approved_knowledge_collections": ["attendance_records_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_context",
+            "handle": "context",
+            "display_name": "Context",
+            "agent_owner": "domain-mapping",
+            "kind": "cognitive",
+            "instructions": (
+                "Prior Art & Scope Mapper. Map existing domain consensus, historical precedent, "
+                "and boundary conditions where a claim holds or breaks. Evaluate routes for fictional school transport tasks."
+            ),
+            "declared_skills": ["prior-art", "policy-research", "scope-mapping", "route-planning"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="prior-art",
+                    status="verified",
+                    score=0.91,
+                    assessed_at="2026-12-23T08:10:00+00:00",
+                    evidence_note="Mapped prior benchmarks and domain applicability boundaries.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=4,
+                verified_tasks=4,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "prior-art": CapabilityHistory(completed=4, verified=4, rejected=0)
+                },
+            ),
+            "approved_tools": ["doc_search", "route_compute"],
+            "approved_knowledge_collections": ["district_policies_fictional", "fleet_inventory_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_archivist",
+            "handle": "archivist",
+            "display_name": "Archivist",
+            "agent_owner": "provenance-trust",
+            "kind": "computational",
+            "instructions": (
+                "Provenance & Freshness Tracker. Deduplicate circular or mirrored citations back "
+                "to primary origins and flag outdated evidence."
+            ),
+            "declared_skills": ["provenance-audit", "freshness-check", "independent-verification"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="provenance-audit",
+                    status="verified",
+                    score=0.96,
+                    assessed_at="2026-12-23T10:00:00+00:00",
+                    evidence_note="Collapsed duplicate mirror reports to their single primary origin.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=6,
+                verified_tasks=6,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "provenance-audit": CapabilityHistory(completed=6, verified=6, rejected=0)
+                },
+            ),
+            "approved_tools": ["provenance_trace", "evidence_verify"],
+            "approved_knowledge_collections": ["corridor_sensors_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_synthesizer",
+            "handle": "synthesizer",
+            "display_name": "Synthesizer",
+            "agent_owner": "editorial-briefs",
+            "kind": "hybrid",
+            "instructions": (
+                "Verdict & Brief Writer. Combine verified findings and counter-evidence into a "
+                "clear validation verdict (Supported, Mixed, Refuted, or Unverifiable) with open gaps."
+            ),
+            "declared_skills": ["research-synthesis", "mission-coordination", "policy-research"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="research-synthesis",
+                    status="verified",
+                    score=0.93,
+                    assessed_at="2026-12-24T09:00:00+00:00",
+                    evidence_note="Produced structured validation briefs with explicit confidence bounds.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=5,
+                verified_tasks=5,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "research-synthesis": CapabilityHistory(completed=5, verified=5, rejected=0)
+                },
+            ),
+            "approved_tools": ["provenance_trace", "doc_search", "school_plan_compute", "route_compute"],
+            "approved_knowledge_collections": ["district_policies_fictional"],
+            "availability": "available",
+        },
+        {
+            "agent_id": "agt_res_arbiter",
+            "handle": "arbiter",
+            "display_name": "Arbiter",
+            "agent_owner": "independent-review-board",
+            "kind": "computational",
+            "instructions": (
+                "Independent Reviewer. Owned separately from research producers; audit the final "
+                "verdict against raw evidence and citations before granting task acceptance."
+            ),
+            "declared_skills": ["independent-verification", "verdict-audit", "provenance-audit"],
+            "assessed_skills": [
+                SkillAssessment(
+                    skill="independent-verification",
+                    status="verified",
+                    score=0.98,
+                    assessed_at="2026-12-24T12:00:00+00:00",
+                    evidence_note="Audited cross-owner validation briefs with zero ungrounded claims.",
+                    is_sample=True,
+                )
+            ],
+            "historical_performance": HistoricalPerformance(
+                completed_tasks=8,
+                verified_tasks=8,
+                rejected_tasks=0,
+                success_rate=1.0,
+                is_sample_history=True,
+                sample_note="Research validation baseline history.",
+                by_capability={
+                    "independent-verification": CapabilityHistory(completed=8, verified=8, rejected=0)
+                },
+            ),
+            "approved_tools": ["evidence_verify", "provenance_trace"],
             "approved_knowledge_collections": ["district_policies_fictional"],
             "availability": "available",
         },
@@ -1149,7 +1268,7 @@ class CivitasService:
             )
 
         openai_configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
-        gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        gemini_configured = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
         providers.append(
             ProviderDiagnostic(
                 provider="openai",

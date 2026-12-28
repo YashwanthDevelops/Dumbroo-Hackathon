@@ -216,6 +216,19 @@ def test_missing_expertise_spawns_unproven_specialist_with_idempotency(tmp_path:
     assert agent["approved_tools"] == ["csv_inspect"]
     assert len(agent["identity_fingerprint"]) == 16
 
+    other = client.post("/api/civitas/missions", json={
+        "workspace_id": "ws_empty",
+        "objective": "Inspect September attendance data again",
+        "structured_tasks": [{"task_key": "second", "kind": "analyze",
+                              "title": "Profile CSV", "required_tools": ["csv_inspect"]}],
+        "auto_launch": True,
+    }).json()
+    assert other["mission"]["status"] == "awaiting_approval"
+    candidates = other["assignments"][0]["candidate_evaluations"]
+    assert any(c["agent_id"] == created_agent_id and not c["selected"]
+               and "temporary specialist belongs to another mission" in c["exclusion_reasons"]
+               for c in candidates)
+
     # Duplicate approval must NOT create a second agent or double-charge budget
     dup = client.post(
         f"/api/civitas/missions/{mission_id}/proposals/{prop['proposal_id']}/decide",
@@ -410,3 +423,43 @@ def test_refusal_reassignment_and_specialist_expiry_promotion(tmp_path: Path) ->
     assert prom.status_code == 200
     assert prom.json()["promoted"] is True
     assert client.get(f"/api/civitas/agents/{spec_id}").json()["availability"] == "available"
+
+def test_signed_incorrect_attendance_mean_fails_review(tmp_path, monkeypatch):
+    from backend.civitas import mission_engine
+
+    execute = mission_engine.execute_local_tool
+    def wrong_profile(tool, *args, **kwargs):
+        result = execute(tool, *args, **kwargs)
+        if tool == "csv_inspect":
+            result["numeric_stats"]["attendance_pct"]["mean"] = 100
+        return result
+
+    monkeypatch.setattr(mission_engine, "execute_local_tool", wrong_profile)
+    result = _client(tmp_path).post("/api/civitas/missions", json={
+        "objective": "Analyze fictional September attendance data",
+        "auto_launch": True,
+    }).json()
+    review = next(a for a in result["assignments"] if a["kind"] == "verify")
+    assert review["review_verdict"] == "changes_requested"
+    assert review["output_data"]["evidence_verify"]["checks"][0]["delta"] == -12.5
+    assert result["mission"]["status"] == "failed"
+    assert not result["mission"]["final_synthesis"]
+
+
+def test_missing_month_does_not_substitute_other_rows(tmp_path):
+    result = _client(tmp_path).post("/api/civitas/missions", json={
+        "objective": "Analyze fictional October attendance data",
+        "attachments": [{"filename": "school.csv", "content_type": "text/csv", "content": SAMPLE_CSV}],
+        "auto_launch": True,
+    }).json()
+    assert result["mission"]["status"] == "failed"
+    task = next(a for a in result["assignments"] if a["task_key"] == "analyze_data")
+    assert "No CSV rows" in task["output_summary"]
+
+
+def test_unrelated_message_does_not_launch_policy_search(tmp_path):
+    response = _client(tmp_path).post("/api/civitas/missions", json={
+        "objective": "Write a poem about September", "auto_launch": True,
+    })
+    assert response.status_code == 400
+    assert "Unsupported objective" in response.text

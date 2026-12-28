@@ -35,25 +35,12 @@ import type {
   WorkspaceRecord,
 } from "../types/civitas";
 
+import { requestJson } from "./http";
+
 const BASE = "/api";
 
-async function civitasFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${url}`, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    let detail = await res.text();
-    try {
-      const parsed = JSON.parse(detail) as { detail?: string };
-      if (parsed.detail) detail = parsed.detail;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(detail || `API ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
+const civitasFetch = <T>(url: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(`${BASE}${url}`, init);
 
 export const civitasApi = {
   getDiagnostics: (probeOllama = true) =>
@@ -87,8 +74,11 @@ export const civitasApi = {
     Object.entries(params).forEach(([k, v]) => {
       if (v && v.trim()) qs.set(k, v.trim());
     });
+    qs.set("directory_only", "true");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return civitasFetch<AgentRecord[]>(`/civitas/agents${suffix}`);
+    return civitasFetch<AgentRecord[]>(`/civitas/agents${suffix}`).then(agents =>
+      agents.filter(agent => !(agent.is_sample && agent.agent_id.startsWith("agt_edu_")))
+    );
   },
   createAgent: (payload: CreateAgentPayload) =>
     civitasFetch<AgentRecord>("/civitas/agents", {
@@ -118,9 +108,9 @@ export const civitasApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  discoverModels: (probeTimeout = 3) =>
+  discoverModels: (probeTimeout = 3, includeApi = false) =>
     civitasFetch<ModelDiscoveryReport>(
-      `/civitas/runtime/models?probe_timeout=${probeTimeout}`,
+      `/civitas/runtime/models?probe_timeout=${probeTimeout}&include_api=${includeApi}`,
     ),
   benchmarkModel: (model: string, timeoutSeconds = 90) =>
     civitasFetch<ModelBenchmarkReport>("/civitas/runtime/benchmark", {

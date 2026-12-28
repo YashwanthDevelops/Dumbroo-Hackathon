@@ -6,6 +6,7 @@ import io
 import json
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
@@ -109,6 +110,7 @@ class MissionControlEngine:
         self._mstore = mission_store
         self._mengine = mission_engine
         self._store = control_store
+        self._snapshot_lock = threading.RLock()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -320,7 +322,7 @@ class MissionControlEngine:
             linked_assignment_id=linked_assignment_id,
             linked_artifact_id=linked_artifact_id,
             linked_proposal_id=linked_proposal_id,
-            source_mode=source_mode or "keyless_deterministic",
+            source_mode=source_mode or ("live_env" if mission.interpretation_mode == "model_backed" else "keyless_deterministic"),
             latency_ms=latency_ms,
             elapsed_ms=self._elapsed_ms(mission, ts),
             payload=payload or {},
@@ -486,6 +488,17 @@ class MissionControlEngine:
         return findings
 
     def _build_artifact_snapshot(
+        self,
+        detail: MissionDetail,
+        meta: MissionControlMetadata,
+        *,
+        title: str | None = None,
+        reason: str = "Automated mission snapshot",
+    ) -> MissionArtifactVersion:
+        with self._snapshot_lock:
+            return self._write_snapshot(detail, meta, title=title, reason=reason)
+
+    def _write_snapshot(
         self,
         detail: MissionDetail,
         meta: MissionControlMetadata,
@@ -792,17 +805,19 @@ class MissionControlEngine:
         self._sync_mission_events(detail)
         meta = self._store.get_metadata(mission_id)
 
-        artifacts = self._store.list_artifacts(mission_id)
-        if not artifacts:
-            self._build_artifact_snapshot(detail, meta, reason="Initial artifact snapshot")
+        with self._snapshot_lock:
             artifacts = self._store.list_artifacts(mission_id)
-            meta = self._store.get_metadata(mission_id)
+            if not artifacts and detail.mission.status not in ("draft", "running", "needs_clarification"):
+                self._build_artifact_snapshot(detail, meta, reason="Initial artifact snapshot")
+                artifacts = self._store.list_artifacts(mission_id)
+                meta = self._store.get_metadata(mission_id)
 
         timeline = self._store.list_events(mission_id)
         activity_cards = [e for e in timeline if e.card_kind is not None]
         interventions = self._store.list_interventions(mission_id)
         pending_proposals = [p for p in detail.proposals if p.status == "pending"]
 
+        live = detail.mission.interpretation_mode == "model_backed"
         return MissionControlState(
             mission=detail.mission,
             operation_mode=meta.operation_mode,
@@ -813,8 +828,8 @@ class MissionControlEngine:
             revoked_agent_ids=meta.revoked_agent_ids,
             late_replies_blocked=meta.late_replies_blocked,
             chart_generation_stopped=meta.chart_generation_stopped,
-            source_mode="keyless_deterministic",
-            source_mode_label="Keyless local tools",
+            source_mode="live_env" if live else "keyless_deterministic",
+            source_mode_label=f"{detail.mission.interpretation_model} + local tools" if live else "Keyless local tools",
             replay_safe=True,
             last_event_seq=meta.last_event_seq,
             elapsed_ms=self._elapsed_ms(detail.mission),
@@ -826,7 +841,9 @@ class MissionControlEngine:
             assignments=detail.assignments,
             pending_proposals=pending_proposals,
             all_proposals=detail.proposals,
+            promoted_agent_ids=[s.agent_id for s in detail.specialists if s.promoted],
             messages=detail.messages,
+            inbox_messages=detail.inbox_messages,
         )
 
     def get_replay(self, mission_id: str, since_seq: int = 0) -> MissionReplayResponse:
@@ -1114,6 +1131,14 @@ class MissionControlEngine:
         mission = detail.mission
         meta = self._store.get_metadata(mission_id)
         text = req.message.strip()
+        if mission.status == "needs_clarification":
+            self._mengine.post_follow_up(mission_id, FollowUpRequest(
+                message=text, sender_label=req.sender_label, execute_immediately=True,
+                idempotency_key=req.idempotency_key,
+            ))
+            if req.idempotency_key:
+                self._mstore.save_idempotency(f"mc_followup:{mission_id}:{req.idempotency_key}", "mc_followup", mission_id)
+            return self.get_state(mission_id)
         lower = text.lower()
         now = _utc_now()
 

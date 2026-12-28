@@ -10,19 +10,12 @@ import type {
   WitnessGraphResponse,
 } from "../types/witnesses";
 
+import { requestJson } from "./http";
+
 const API_BASE = "";
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`${res.status} ${res.statusText}${body ? `: ${body}` : ""}`);
-  }
-  return (await res.json()) as T;
-}
+const req = <T>(path: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(`${API_BASE}${path}`, init);
 
 export const witnessesApi = {
   listCases: (workspaceId = "ws_fictional_education") =>

@@ -594,8 +594,8 @@ def _run_bad_work_case(
     )
     mission_id = detail.mission.mission_id
     asg = next(a for a in detail.assignments if a.kind == "analyze")
-    # Pick a second assignment for honest uncertainty contrast (or create/use another assignment)
-    other_asg = next((a for a in detail.assignments if a.assignment_id != asg.assignment_id), asg)
+    # The planner can search policy documents but cannot perform independent review.
+    other_asg = next(a for a in detail.assignments if a.kind == "coordinate")
 
     before = _standing_map(mission_engine, ws_id)
 

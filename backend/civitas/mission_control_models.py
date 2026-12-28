@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from backend.civitas.mission_models import (
     AssignmentRecord,
+    InboxMessage,
     MissionMessage,
     MissionRecord,
     SpecialistProposal,
@@ -176,6 +177,8 @@ class MissionControlState(BaseModel):
     assignments: list[AssignmentRecord] = Field(default_factory=list)
     pending_proposals: list[SpecialistProposal] = Field(default_factory=list)
     all_proposals: list[SpecialistProposal] = Field(default_factory=list)
+    promoted_agent_ids: list[str] = Field(default_factory=list)
+    inbox_messages: list[InboxMessage] = Field(default_factory=list)
     messages: list[MissionMessage] = Field(default_factory=list)
     changed_task_keys: list[str] = Field(default_factory=list)
     preserved_task_keys: list[str] = Field(default_factory=list)

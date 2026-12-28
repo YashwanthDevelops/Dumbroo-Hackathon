@@ -82,6 +82,11 @@ async function runViewportQA(browser, viewport) {
   console.log(`\n=== Running Playwright Visual QA @ ${viewport.name} ===`);
   await page.goto(BASE_URL, { waitUntil: "networkidle" });
 
+  await page.getByRole("textbox", { name: "Mission objective" }).fill("Analyze September attendance and check the school bus route.");
+  await page.getByRole("button", { name: "Send mission" }).click();
+  await page.getByText(/Mission completed.*participating agent/).first().waitFor();
+  await page.getByRole("button", { name: /^Network$/i }).click();
+
   // 1. Network view: 7 nodes, zero overlaps, valid edges, legible topbar badge
   await page.waitForSelector(".react-flow__node", { timeout: 10000 });
   await page.waitForTimeout(300);

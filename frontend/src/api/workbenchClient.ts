@@ -12,25 +12,12 @@ import type {
   WorkbenchReportSummary,
 } from "../types/workbench";
 
+import { requestJson } from "./http";
+
 const BASE = "/api/civitas/workbench";
 
-async function wbFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    let detail = await res.text();
-    try {
-      const parsed = JSON.parse(detail) as { detail?: string };
-      if (parsed.detail) detail = parsed.detail;
-    } catch {
-      // keep raw
-    }
-    throw new Error(detail || `API ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
+const wbFetch = <T>(path: string, init?: RequestInit): Promise<T> =>
+  requestJson<T>(`${BASE}${path}`, init);
 
 export const workbenchApi = {
   getFixtures: () => wbFetch<WorkbenchFixtures>("/fixtures"),
