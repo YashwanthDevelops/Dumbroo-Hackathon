@@ -14,6 +14,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
     PORT=8000 \
     CIVITAS_DB_PATH=/tmp/civitas/civitas.db
 
@@ -27,4 +28,4 @@ RUN mkdir -p /tmp/civitas
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "uvicorn backend.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "python -m uvicorn backend.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
