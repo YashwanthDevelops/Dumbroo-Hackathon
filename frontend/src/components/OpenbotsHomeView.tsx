@@ -1,5 +1,6 @@
 import { MissionLimits } from "./MissionLimits";
 import { ModelPicker, useModelPicker } from "./ModelPicker";
+import { isHostedOrigin, isLoopbackUrl, normalizeOllamaUrl } from "../api/localOllama";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp, ListChecks,
@@ -197,11 +198,28 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
       return;
     }
 
-    if (useModel && picker.model.loopbackOnHosted) {
-      setSendError(
-        `Model "${picker.model.name}" was detected on localhost on your device. To run full missions from the hosted site, open Settings → Local Models and paste a tunnel URL (e.g. cloudflared tunnel --url http://localhost:11434), or select Gemini.`,
-      );
-      return;
+    const savedOllamaUrl = normalizeOllamaUrl(preferences.localOllamaUrl);
+    const resolvedOllamaUrl =
+      picker.model.ollamaUrl || (!isLoopbackUrl(savedOllamaUrl) ? savedOllamaUrl : null);
+
+    let effectiveProvider: string | null = useModel ? provider : null;
+    let effectiveModel: string | null = useModel ? picker.model.name : null;
+    let effectiveOllamaUrl: string | null =
+      useModel && provider === "ollama" ? resolvedOllamaUrl : null;
+
+    if (useModel && provider === "ollama" && !effectiveOllamaUrl && isHostedOrigin()) {
+      const geminiFallback = picker.models.find((m) => m.provider === "gemini");
+      if (geminiFallback) {
+        effectiveProvider = "gemini";
+        effectiveModel = geminiFallback.name;
+        effectiveOllamaUrl = null;
+      } else {
+        picker.openLocalModelSettings();
+        setSendError(
+          `Paste a tunnel URL (e.g. https://...lhr.life or trycloudflare.com) in Settings → Local Models to run "${picker.model.name}" from the hosted site.`,
+        );
+        return;
+      }
     }
 
     setIsSending(true);
@@ -222,9 +240,9 @@ export function OpenbotsHomeView({ onMissionLaunched }: OpenbotsHomeViewProps) {
         objective: objectiveWithContext,
         input_mode: "chat",
         execution_mode: resolvedExecutionMode,
-        provider: useModel ? provider : null,
-        model: useModel ? picker.model.name : null,
-        ollama_url: useModel && provider === "ollama" ? (picker.model.ollamaUrl ?? null) : null,
+        provider: effectiveProvider,
+        model: effectiveModel,
+        ollama_url: effectiveOllamaUrl,
         constraints: {
           time_scope: scope.trim() || null,
           deadline: deadline.trim() || null,
