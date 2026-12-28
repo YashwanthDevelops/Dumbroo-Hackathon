@@ -6,9 +6,9 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 
 COPY frontend/ ./
-RUN npm run build
+RUN VITE_BASE_PATH=/app/ npm run build
 
-# Stage 2: Python 3.12 FastAPI runtime serving both API and built frontend
+# Stage 2: Python 3.12 FastAPI runtime serving API, landing page (/), and app (/app/)
 FROM python:3.12-slim AS runtime
 WORKDIR /app
 
@@ -22,6 +22,7 @@ COPY pyproject.toml ./
 COPY backend/ ./backend/
 RUN pip install --no-cache-dir .
 
+COPY website/ ./website/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 RUN mkdir -p /tmp/civitas

@@ -1122,17 +1122,51 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return comparison_engine.run_comparison()
 
     # ------------------------------------------------------------------
-    # Production SPA serving (serves frontend/dist when built)
+    # Production serving: landing page (website/) at / and app (frontend/dist) at /app/
     # ------------------------------------------------------------------
-    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    index_html = frontend_dist / "index.html"
-    if index_html.is_file():
+    repo_root = Path(__file__).resolve().parents[2]
+    website_dir = repo_root / "website"
+    website_index = website_dir / "index.html"
+    frontend_dist = repo_root / "frontend" / "dist"
+    app_index = frontend_dist / "index.html"
+
+    if app_index.is_file():
+        app_assets = frontend_dist / "assets"
+        if app_assets.is_dir():
+            app.mount("/app/assets", StaticFiles(directory=str(app_assets)), name="frontend-app-assets")
+
+        @app.get("/app", include_in_schema=False)
+        @app.get("/app/{full_path:path}", include_in_schema=False)
+        def serve_app_spa(full_path: str = "") -> FileResponse:
+            candidate = (frontend_dist / full_path).resolve()
+            try:
+                candidate.relative_to(frontend_dist.resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail="Not found") from exc
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(app_index)
+
+    if website_index.is_file():
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_landing(full_path: str = "") -> FileResponse:
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(status_code=404, detail="API route not found")
+            candidate = (website_dir / full_path).resolve()
+            try:
+                candidate.relative_to(website_dir.resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail="Not found") from exc
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(website_index)
+    elif app_index.is_file():
         assets_dir = frontend_dist / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
 
         @app.get("/{full_path:path}", include_in_schema=False)
-        def serve_spa(full_path: str) -> FileResponse:
+        def serve_spa_fallback(full_path: str = "") -> FileResponse:
             if full_path.startswith("api/") or full_path == "api":
                 raise HTTPException(status_code=404, detail="API route not found")
             candidate = (frontend_dist / full_path).resolve()
@@ -1142,7 +1176,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="Not found") from exc
             if full_path and candidate.is_file():
                 return FileResponse(candidate)
-            return FileResponse(index_html)
+            return FileResponse(app_index)
 
     return app
 
