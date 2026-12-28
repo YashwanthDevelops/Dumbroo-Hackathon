@@ -457,12 +457,11 @@ def test_missing_month_does_not_substitute_other_rows(tmp_path):
     assert "No CSV rows" in task["output_summary"]
 
 
-def test_unrelated_message_does_not_launch_policy_search(tmp_path):
+def test_general_objective_launches_mission(tmp_path):
     response = _client(tmp_path).post("/api/civitas/missions", json={
         "objective": "Write a poem about September", "auto_launch": True,
     })
-    assert response.status_code == 400
-    assert "Unsupported objective" in response.text
+    assert response.status_code == 201
 
 
 def test_modal_verb_may_does_not_trigger_month_scope_or_september_only_error(tmp_path):

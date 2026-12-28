@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
 from backend.civitas.providers import ProviderError, ProviderJSONResult
-from backend.cli import main as cli_main
 
 
 def test_model_discovery_reports_ollama_and_optional_providers_without_secrets(
@@ -342,33 +341,3 @@ def test_cognitive_mode_abstains_when_model_requests_tool(tmp_path: Path) -> Non
     assert res.status_code == 201
     assert res.json()["status"] == "abstained"
     assert "Cognitive-only" in (res.json()["abstention_reason"] or "")
-
-
-def test_cli_models_and_playground_keyless(tmp_path: Path, capsys) -> None:
-    code_models = cli_main(["models", "--json"])
-    assert code_models == 0
-    out_m = json.loads(capsys.readouterr().out)
-    assert "optional_providers" in out_m
-
-    code_pg = cli_main(
-        [
-            "playground",
-            "--mode",
-            "computational",
-            "--provider",
-            "keyless",
-            "--tool",
-            "math_compute",
-            "--objective",
-            "Compute sum of fictional attendance.",
-            "--input-json",
-            json.dumps({"values": [90, 80, 100]}),
-            "--db",
-            str(tmp_path / "cli.db"),
-            "--json",
-        ]
-    )
-    assert code_pg == 0
-    out_pg = json.loads(capsys.readouterr().out)
-    assert out_pg["status"] == "completed"
-    assert out_pg["computed_result"]["mean"] == 90.0

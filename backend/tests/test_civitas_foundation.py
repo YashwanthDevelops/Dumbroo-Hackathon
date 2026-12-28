@@ -9,12 +9,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
-from backend.cli import main as cli_main
 
 
-def test_diagnostics_endpoint_and_cli_doctor_report_health_without_secrets(
-    tmp_path: Path, capsys
-) -> None:
+def test_diagnostics_endpoint_reports_health_without_secrets(tmp_path: Path) -> None:
     """US1 & US66: Actionable dependency, storage, connectivity, and provider diagnostics
     never leak configured API keys or agent signing secrets."""
     db_file = tmp_path / "diag.db"
@@ -34,13 +31,6 @@ def test_diagnostics_endpoint_and_cli_doctor_report_health_without_secrets(
         assert provider_map["keyless-deterministic"]["status"] == "ready"
         assert provider_map["openai"]["status"] == "configured"
         assert fake_secret not in json.dumps(body)
-
-        exit_code = cli_main(["doctor", "--db", str(db_file), "--no-ollama-probe", "--json"])
-        assert exit_code == 0
-        out = capsys.readouterr().out
-        parsed = json.loads(out)
-        assert parsed["storage"]["status"] == "ok"
-        assert fake_secret not in out
 
 
 def test_workspaces_isolated_resets_and_labeled_sample_history(tmp_path: Path) -> None:

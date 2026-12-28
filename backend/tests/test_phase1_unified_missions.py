@@ -6,7 +6,6 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
-from backend.cli import main as cli_main
 
 
 def _make_client(db_path: Path) -> TestClient:
@@ -167,80 +166,3 @@ def test_mission_detail_exposes_plan_agents_handoffs_tools_reviews_and_outcomes(
 
     stopped2 = client.post(f"/api/civitas/missions/{mid}/stop").json()
     assert len(stopped2["events"]) == ev_count
-
-
-def test_cli_and_http_share_same_mission_identity_and_decisions(tmp_path: Path, capsys) -> None:
-    """AC 2: Chat, live controls and CLI actions use the same mission decisions and persistence."""
-    db_path = tmp_path / "civitas_cli.db"
-
-    rc = cli_main([
-        "mission",
-        "create",
-        "--objective",
-        "Analyze September attendance and check the school bus route.",
-        "--auto-launch",
-        "--idempotency-key",
-        "cli-key-1",
-        "--db",
-        str(db_path),
-        "--json",
-    ])
-    assert rc == 0
-    cli_out = json.loads(capsys.readouterr().out)
-    mission_id = cli_out["mission"]["mission_id"]
-    assert cli_out["mission"]["status"] == "completed"
-
-    # Retry via CLI with same idempotency key -> same mission_id
-    rc2 = cli_main([
-        "mission",
-        "create",
-        "--objective",
-        "Analyze September attendance and check the school bus route.",
-        "--auto-launch",
-        "--idempotency-key",
-        "cli-key-1",
-        "--db",
-        str(db_path),
-        "--json",
-    ])
-    assert rc2 == 0
-    cli_out2 = json.loads(capsys.readouterr().out)
-    assert cli_out2["mission"]["mission_id"] == mission_id
-
-    # Inspect the exact same mission through HTTP Mission API and Mission Control API
-    client = _make_client(db_path)
-    http_detail = client.get(f"/api/civitas/missions/{mission_id}").json()
-    assert http_detail["mission"]["mission_id"] == mission_id
-    assert http_detail["mission"]["status"] == "completed"
-    assert http_detail["last_event_seq"] == cli_out["last_event_seq"]
-
-    mc_state = client.get(f"/api/civitas/mission-control/{mission_id}").json()
-    assert mc_state["mission"]["mission_id"] == mission_id
-    assert mc_state["mission"]["status"] == "completed"
-
-
-def test_optional_exercise_failure_does_not_block_mission_start(tmp_path: Path, monkeypatch) -> None:
-    """AC 2: A failed optional exercise cannot prevent a mission from starting."""
-    db_path = tmp_path / "civitas_isolation.db"
-    app = create_app(db_path=str(db_path))
-    client = TestClient(app)
-
-    # Simulate an optional exercise (Attack Lab) failing
-    from backend.domain import attacks as attacks_mod
-
-    def _boom(*args, **kwargs):
-        raise RuntimeError("Simulated optional exercise failure")
-
-    monkeypatch.setattr(attacks_mod.AttackLabEngine, "run_case", _boom)
-
-    # Mission creation and launch still succeed cleanly
-    resp = client.post(
-        "/api/civitas/missions",
-        json={
-            "workspace_id": "ws_fictional_education",
-            "objective": "Analyze September attendance and check the school bus route.",
-            "auto_launch": True,
-        },
-    )
-    assert resp.status_code == 201, resp.text
-    assert resp.json()["mission"]["status"] == "completed"

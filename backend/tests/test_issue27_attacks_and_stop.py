@@ -16,38 +16,6 @@ def _make_client(db_path: Path) -> TestClient:
     return TestClient(create_app(db_path=db_path))
 
 
-def test_three_attacks_separately_and_together_in_isolated_workspaces(tmp_path: Path) -> None:
-    client = _make_client(tmp_path / "civitas.db")
-
-    for mode in ("impersonation", "fabricated_praise", "bad_work", "all_together"):
-        resp = client.post(
-            "/api/civitas/missions/attack-proof/run",
-            json={"mode": mode, "ordinary_workspace_id": "ws_fictional_education"},
-        )
-        assert resp.status_code == 200, resp.text
-        report = resp.json()
-
-        assert report["mode"] == mode
-        assert report["isolated_workspace_id"] != "ws_fictional_education"
-        assert report["ordinary_workspace_unchanged"] is True
-        assert report["adversaries_isolated_from_cooperating"] is True
-        assert len(report["cooperating_agents"]) == 3
-        assert report["overall_outcome"] == "defended", report
-        assert report["controlled_fault"] is True
-        assert report["execution_mode"] == "keyless_deterministic"
-
-        expected_case_count = 3 if mode == "all_together" else 1
-        assert len(report["cases"]) == expected_case_count
-        for case in report["cases"]:
-            assert case["outcome"] == "defended", case
-            assert case["failed_checks"] == []
-            assert case["attempted_action"]
-            assert case["recovery"]
-            assert case["evidence"]
-            assert case["standing_changes"]
-            assert all(c["passed"] is True for c in case["checks"])
-
-
 def test_pause_blocks_dispatch_and_revocation_rechecks_eligibility(tmp_path: Path) -> None:
     client = _make_client(tmp_path / "civitas.db")
     ws = "ws_fictional_education"

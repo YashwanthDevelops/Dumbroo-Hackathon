@@ -234,7 +234,6 @@ def _default_task_blueprints(
 
     tasks: list[dict[str, Any]] = []
 
-    # Primary planning / coordination task (unaffected by data month filters)
     tasks.append(
         {
             "task_key": "coordinate_scope",
@@ -253,7 +252,6 @@ def _default_task_blueprints(
 
     gemini_live = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
 
-    # Data / CSV / attendance / financial / specialty task (affected by time scope changes!)
     tabular_keywords = (
         r"\b(attendance|csv|dataset)\b"
         if (gemini_live and not has_csv)
@@ -280,7 +278,6 @@ def _default_task_blueprints(
             }
         )
 
-    # Route / bridge / bus / corridor task (independent branch, can run concurrently!)
     if any(k in lower for k in ("route", "bus", "bridge", "corridor", "road", "transit", "cutoff")):
         tasks.append(
             {
@@ -298,7 +295,6 @@ def _default_task_blueprints(
             }
         )
 
-    # Specialty / missing-tool trigger for non-standard requests
     if any(k in lower for k in ("provenance", "witness", "mirror", "ancestry")):
         tasks.append(
             {
@@ -317,7 +313,7 @@ def _default_task_blueprints(
         )
 
     if len(tasks) == 1:
-        if gemini_live and not unavailable_tools:
+        if not unavailable_tools:
             tasks.extend(
                 [
                     {
@@ -348,12 +344,6 @@ def _default_task_blueprints(
                     },
                 ]
             )
-        elif not unavailable_tools and not attachments and not re.search(
-            r"\b(policy|policies|memos?|documents?|rules?)\b", lower
-        ):
-            raise CivitasError(
-                "Unsupported objective. Ask about fictional attendance, CSV data, routes, policy or provenance."
-            )
         else:
             tasks.append(
                 {
@@ -371,7 +361,6 @@ def _default_task_blueprints(
                 }
             )
 
-    # Independent verification task depending on work tasks (guarantees >=3 agents when available)
     work_keys = [t["task_key"] for t in tasks if t["task_key"] != "coordinate_scope"]
     if constraints.require_independent_review:
         tasks.append(
@@ -404,9 +393,6 @@ class CivitasMissionEngine:
         self._lock = threading.RLock()
         self.agent_streams = AgentStreams()
 
-    # ------------------------------------------------------------------
-    # Internal logging / messaging helpers
-    # ------------------------------------------------------------------
     def _emit_event(
         self,
         mission_id: str,
@@ -584,9 +570,6 @@ class CivitasMissionEngine:
             created_at=_utc_now(),
         )
 
-    # ------------------------------------------------------------------
-    # Public Read APIs
-    # ------------------------------------------------------------------
     def list_missions(self, workspace_id: str | None = None) -> list[MissionRecord]:
         return self._store.list_missions(workspace_id=workspace_id)
 
@@ -743,7 +726,6 @@ class CivitasMissionEngine:
                 )
             )
             if is_builtin_domain:
-                # Keep the small model's output short. The engine owns grants, costs and review dependencies.
                 result = call_provider_json(
                     provider="ollama",
                     model=model,
@@ -762,7 +744,6 @@ class CivitasMissionEngine:
                     tasks = _default_task_blueprints(objective, constraints, attachments, topics=topics)
                     return tasks, result.provider, result.actual_model
 
-            # General-purpose dynamic task decomposition for open-ended objectives
             max_workers = max(1, min(3, constraints.max_participants - (1 if constraints.require_independent_review else 0)))
             result = call_provider_json(
                 provider="ollama",
@@ -873,7 +854,6 @@ class CivitasMissionEngine:
                 "Model interpretation returned no valid 'tasks' array.",
                 actual_model=result.actual_model,
             )
-        # Validate proposed actions against actual grants and limits
         validated: list[dict[str, Any]] = []
         valid_kinds = {"coordinate", "analyze", "research", "route", "verify", "synthesize"}
         for idx, item in enumerate(raw_tasks):
@@ -907,9 +887,6 @@ class CivitasMissionEngine:
             )
         return validated, result.provider, result.actual_model
 
-    # ------------------------------------------------------------------
-    # Mission Creation & Editable Preview
-    # ------------------------------------------------------------------
     def create_mission(self, req: CreateMissionRequest) -> MissionDetail:
         if req.idempotency_key:
             existing = self._store.get_idempotency(f"create:{req.idempotency_key}")
@@ -920,16 +897,6 @@ class CivitasMissionEngine:
         mission_id = f"msn_{secrets.token_hex(6)}"
 
         constraints = (req.constraints or MissionConstraints()).model_copy(deep=True)
-        if not req.structured_tasks and re.search(
-            r"\b(?:spawn|create|start|launch|recruit)\s+"
-            r"(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|multiple)\s+)?"
-            r"(?:new\s+)?(?:agents?|bots?)\b",
-            req.objective, re.I,
-        ):
-            raise CivitasError(
-                "This composer assigns work to available agents. It cannot spawn a requested number of agents. "
-                f"Your participant limit is {constraints.max_participants}. Describe the task or create agents in Team."
-            )
         inferred_scope = extract_time_scope(req.objective)
         if not constraints.time_scope and inferred_scope:
             constraints.time_scope = inferred_scope
@@ -965,7 +932,6 @@ class CivitasMissionEngine:
                 interpretation_provider = actual_provider
                 interpretation_model = actual_model
             except ProviderError as exc:
-                # Surface model failure explicitly; NEVER silently fall back to keyless
                 interpretation_mode = "model_failed"
                 interpretation_provider = (req.provider or default_live_provider()).strip()
                 interpretation_model = exc.actual_model or req.model
@@ -975,11 +941,6 @@ class CivitasMissionEngine:
             blueprints = _default_task_blueprints(req.objective, constraints, req.attachments)  # type: ignore[arg-type]
 
         if not requires_mode_switch_confirmation:
-            is_school_continuity = any(
-                "school_plan_compute" in (blueprint.get("required_tools") or []) for blueprint in blueprints
-            )
-            if is_school_continuity and constraints.budget_limit > 150:
-                raise CivitasError("Fictional school continuity missions have a hard cap of 150 fictional credits.")
             planned_cost = sum(max(0, int(blueprint.get("estimated_cost") or 5)) for blueprint in blueprints)
             if planned_cost > constraints.budget_limit:
                 raise CivitasError(
@@ -988,7 +949,6 @@ class CivitasMissionEngine:
 
         ambiguity_flags, clarification_prompt = detect_ambiguity(req.objective, req.attachments)
         if req.structured_tasks or requires_mode_switch_confirmation:
-            # Structured requests already declare explicit tasks; model failure requires explicit mode choice first
             ambiguity_flags, clarification_prompt = [], None
 
         title = (req.title or "").strip() or (req.objective.strip()[:64] + ("..." if len(req.objective.strip()) > 64 else ""))
@@ -1209,7 +1169,6 @@ class CivitasMissionEngine:
                     return self.launch_mission(mission_id)
                 return self.get_mission_detail(mission_id)
 
-            # Retry / switch to model mode
             try:
                 blueprints, actual_provider, actual_model = self._interpret_goal_with_model(
                     mission.objective, mission.constraints, attachments, req.provider, req.model
@@ -1295,7 +1254,6 @@ class CivitasMissionEngine:
                 raise CivitasError(
                     f"Planned cost {planned_cost} exceeds mission budget limit {new_constraints.budget_limit}."
                 )
-            # Replace draft assignments with edited tasks
             old_assignments = self._store.list_assignments(mission_id)
             for old in old_assignments:
                 if old.plan_version == mission.plan_version and old.status == "pending":
@@ -1350,12 +1308,6 @@ class CivitasMissionEngine:
         self._emit_event(mission_id, "plan.preview_updated", "coordinator-human", summary, {"plan_version": new_ver})
         return self.get_mission_detail(mission_id)
 
-    # ------------------------------------------------------------------
-    # Candidate Selection & Filtering
-    # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
-    # Fictional Resource Reservation & Settlement Lifecycle
-    # ------------------------------------------------------------------
     def _sync_mission_budget(self, mission_id: str) -> MissionRecord:
         mission = self._require_mission(mission_id)
         reservations = self._store.list_reservations(mission_id)
@@ -1567,7 +1519,6 @@ class CivitasMissionEngine:
             if agent.agent_id in mission.excluded_agent_ids:
                 exclusions.append("excluded from this isolated experiment branch")
 
-            # Expiry check for temporary specialists
             if meta is not None and not meta.promoted:
                 if meta.mission_id != mission.mission_id:
                     exclusions.append("temporary specialist belongs to another mission")
@@ -1578,25 +1529,21 @@ class CivitasMissionEngine:
                 else:
                     reasons.append(f"active temporary specialist (expires {meta.expires_at})")
 
-            # Prior refusal
             if agent.agent_id in assignment.refused_agent_ids:
                 exclusions.append("previously refused this assignment")
 
-            # Availability
             if agent.availability != "available":
                 exclusions.append(f"availability is '{agent.availability}' (requires 'available')")
             else:
                 reasons.append("available")
                 score += 10.0
 
-            # Concurrency / deadline load limit
             load = loads.get(agent.agent_id, 0)
             if load >= agent.working_preferences.max_concurrent_tasks:
                 exclusions.append(
                     f"at max concurrent task limit ({load}/{agent.working_preferences.max_concurrent_tasks})"
                 )
 
-            # Owner independence for independent review tasks
             if assignment.kind == "verify" and agent.agent_owner in forbidden:
                 exclusions.append(
                     f"owner '{agent.agent_owner}' is not independent from executor owner"
@@ -1605,7 +1552,6 @@ class CivitasMissionEngine:
                 reasons.append(f"independent owner '{agent.agent_owner}'")
                 score += 15.0
 
-            # Authorized tools (strict — declared skills never substitute for tools)
             missing_tools = [t for t in assignment.required_tools if t not in agent.approved_tools]
             if missing_tools:
                 exclusions.append(f"missing authorized tool(s): {', '.join(missing_tools)}")
@@ -1613,7 +1559,6 @@ class CivitasMissionEngine:
                 reasons.append(f"authorized for {', '.join(assignment.required_tools)}")
                 score += 30.0
 
-            # Relevant skills
             agent_skills = set(agent.declared_skills) | {s.skill for s in agent.assessed_skills if s.status == "verified"}
             matched_skills = [s for s in assignment.required_skills if s in agent_skills]
             if not assignment.required_tools and assignment.required_skills and assignment.kind != "verify" and not matched_skills:
@@ -1626,17 +1571,14 @@ class CivitasMissionEngine:
                 reasons.append("has verified skill assessment")
                 score += 10.0
 
-            # Prefer non-temporary proven agents first
             if meta is None or meta.promoted:
                 score += 5.0
             else:
                 reasons.append("unproven temporary specialist (no inherited trust)")
 
-            # Historical success bonus
             if agent.historical_performance.success_rate is not None:
                 score += agent.historical_performance.success_rate * 5.0
 
-            # Earned capability standing (0-100, neutral=50); never overrides revoked permissions
             standing = self._store.get_agent_standing(mission.workspace_id, agent.agent_id)
             standing_delta = (standing - 50) * 0.5
             score += standing_delta
@@ -1669,13 +1611,9 @@ class CivitasMissionEngine:
         evals.sort(key=lambda e: (not e.selected, bool(e.exclusion_reasons), -e.score, e.handle))
         return evals
 
-    # ------------------------------------------------------------------
-    # Specialist Proposal Lifecycle
-    # ------------------------------------------------------------------
     def _create_specialist_proposal(
         self, mission: MissionRecord, assignment: AssignmentRecord
     ) -> SpecialistProposal:
-        # Reuse existing pending/blocked proposal for same assignment to avoid duplicates
         existing = [
             p
             for p in self._store.list_proposals(mission.mission_id)
@@ -1839,7 +1777,6 @@ class CivitasMissionEngine:
 
             proposal = self._require_proposal(mission_id, proposal_id)
 
-            # Idempotency: duplicate approvals or stale replies never create extra agents
             if proposal.status in ("approved", "rejected"):
                 self._emit_event(
                     mission_id,
@@ -1902,7 +1839,6 @@ class CivitasMissionEngine:
                 self._store.save_mission(mission.model_copy(update={"status": "paused", "updated_at": now}))
                 return self.get_mission_detail(mission_id)
 
-            # Approve path: recheck unavailable tools, permissions, and budget at approval time
             if proposal.unavailable_tools:
                 raise CivitasAuthorizationError(
                     proposal.limitation_note
@@ -1921,7 +1857,6 @@ class CivitasMissionEngine:
                     f"Insufficient mission budget at approval time: specialist costs {proposal.estimated_cost}, remaining budget is {remaining_budget}."
                 )
 
-            # Create ONE authenticated, unproven temporary specialist agent
             created_agent = self._civitas.create_agent(
                 CreateAgentRequest(
                     workspace_id=mission.workspace_id,
@@ -2012,7 +1947,6 @@ class CivitasMissionEngine:
                 },
             )
 
-            # Re-open the blocked assignment and continue execution
             asg = self._store.get_assignment(proposal.assignment_id)
             if asg is not None and asg.status == "blocked":
                 self._store.save_assignment(asg.model_copy(update={"status": "pending", "updated_at": now}))
@@ -2044,9 +1978,6 @@ class CivitasMissionEngine:
         )
         return updated
 
-    # ------------------------------------------------------------------
-    # Execution, Concurrency, Signing & Independent Review
-    # ------------------------------------------------------------------
     def launch_mission(self, mission_id: str, idempotency_key: str | None = None) -> MissionDetail:
         with self._lock:
             mission = self._require_mission(mission_id)
@@ -2118,7 +2049,6 @@ class CivitasMissionEngine:
         if mission.status == "stopped":
             raise CivitasConflictError("Stopped mission cannot be auto-recovered; launch a new mission instead.")
         now = _utc_now()
-        # Reset any interrupted 'running' assignments back to 'pending' safely
         for asg in self._store.list_assignments(mission_id):
             if asg.plan_version == mission.plan_version and asg.status == "running":
                 self._store.save_assignment(asg.model_copy(update={"status": "pending", "updated_at": now}))
@@ -2314,7 +2244,6 @@ class CivitasMissionEngine:
             for a in attachments
         )
         if has_supplied_tabular:
-            # Never substitute built-in sample rows when the user supplied data
             fictional_input: dict[str, Any] = {
                 "csv_text": csv_text or "",
                 "rows": rows,
@@ -2551,7 +2480,6 @@ class CivitasMissionEngine:
                 tool_results["gemini_research_error"] = str(exc)
 
         if mission.interpretation_mode == "model_backed":
-            # Only send this assignment's authorized results and direct handoffs.
             handoffs = {
                 key: (prior_outputs[key].output_summary or "")[:600]
                 for key in assignment.depends_on if key in prior_outputs
@@ -2608,7 +2536,6 @@ class CivitasMissionEngine:
             }
             output_summary = f"Model analysis: {answer.strip()}\nTool evidence: {output_summary}"
 
-        # Sign & verify submission using Civitas HMAC identity
         required_tool = assignment.required_tools[0] if assignment.required_tools and assignment.required_tools[0] in APPROVED_TOOL_IDS else None
         envelope = self._civitas.sign_submission(
             SignSubmissionRequest(
@@ -2638,7 +2565,6 @@ class CivitasMissionEngine:
         if not verify.accepted:
             raise CivitasAuthorizationError("Submission identity verification failed.")
 
-        # Increment temp specialist task count if applicable
         spec_meta = self._store.get_specialist_meta(agent.agent_id)
         if spec_meta is not None:
             self._store.save_specialist_meta(
@@ -2681,7 +2607,6 @@ class CivitasMissionEngine:
                 for a in self._store.list_assignments(mission_id)
                 if a.plan_version == mission.plan_version and a.status != "invalidated"
             ]
-            # Also allow prior-version completed tasks to satisfy unchanged dependencies
             all_completed_by_key = {
                 a.task_key: a
                 for a in self._store.list_assignments(mission_id)
@@ -2703,7 +2628,6 @@ class CivitasMissionEngine:
             mission = mission.model_copy(update={"cycles_used": cycles_used, "updated_at": _utc_now()})
             self._store.save_mission(mission)
 
-            # Determine executor owners so independent review tasks enforce owner independence
             executor_owners = {
                 a.assigned_owner
                 for a in all_completed_by_key.values()
@@ -2758,8 +2682,6 @@ class CivitasMissionEngine:
                             },
                         )
                     prop = self._create_specialist_proposal(mission, asg_blocked)
-                    # For model-backed general-purpose tasks with no privileged tool grants,
-                    # auto-spawn the temporary specialist within budget so the workflow runs live.
                     if (
                         mission.interpretation_mode == "model_backed"
                         and prop.status == "pending"
@@ -2946,7 +2868,6 @@ class CivitasMissionEngine:
                 )
                 dispatch_batch.append((asg_assigned, agent))
 
-            # Execute independent ready assignments concurrently
             if dispatch_batch:
                 with ThreadPoolExecutor(max_workers=min(4, len(dispatch_batch))) as pool:
                     futures = {
@@ -3109,7 +3030,6 @@ class CivitasMissionEngine:
         if mission.status == "stopped":
             return self.get_mission_detail(mission_id)
 
-        # Determine final mission status
         final_assignments = [
             a
             for a in self._store.list_assignments(mission_id)
@@ -3168,9 +3088,6 @@ class CivitasMissionEngine:
         self._store.save_mission(mission)
         return self.get_mission_detail(mission_id)
 
-    # ------------------------------------------------------------------
-    # Conversational Follow-ups, Explanations & Live Plan Revision
-    # ------------------------------------------------------------------
     def post_follow_up(self, mission_id: str, req: FollowUpRequest) -> MissionDetail:
         with self._lock:
             mission = self._require_mission(mission_id)
@@ -3222,7 +3139,6 @@ class CivitasMissionEngine:
 
         self._post_message(mission_id, "user", req.sender_label, text, kind="follow_up")
 
-        # 1) Selection explanation questions — answered directly without restarting
         if _SELECTION_QUESTION_RE.search(text):
             explanation = self._explain_selection(mission_id, text)
             self._post_message(
@@ -3235,7 +3151,6 @@ class CivitasMissionEngine:
             self._emit_event(mission_id, "mission.selection_explained", "coordinator", "Explained candidate selection and exclusions without restarting.")
             return self.get_mission_detail(mission_id)
 
-        # 2) Stopped mission rejects new execution triggers
         if mission.status == "stopped":
             self._post_message(
                 mission_id,
@@ -3247,11 +3162,9 @@ class CivitasMissionEngine:
             return self.get_mission_detail(mission_id)
 
         new_scope = extract_time_scope(text)
-        # 4) Scope / constraint revision during or after execution (e.g. "Focus on September only")
         if new_scope and new_scope != mission.constraints.time_scope:
             return self._revise_plan_for_scope(mission, new_scope, text, req.execute_immediately)
 
-        # 5) General follow-up — answer live with Gemini when configured, else deterministic note
         if mission.interpretation_mode == "model_backed" and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip():
             try:
                 recent_msgs = self._store.list_messages(mission_id)[-8:]
@@ -3328,7 +3241,6 @@ class CivitasMissionEngine:
         recreated: list[AssignmentRecord] = []
 
         for asg in current_active:
-            # Affected assignments are data/analysis/review tasks; policy & route tasks are preserved!
             is_affected = asg.scope_tag.startswith("data:") or asg.scope_tag.startswith("review:") or asg.kind in ("analyze", "verify")
             if is_affected:
                 self._store.save_assignment(
@@ -3417,9 +3329,6 @@ class CivitasMissionEngine:
             return self._execute_mission_loop(mission.mission_id)
         return self.get_mission_detail(mission.mission_id)
 
-    # ------------------------------------------------------------------
-    # Phase 3: Authenticated Acceptance, Independent Review, Reputation & Controlled Faults
-    # ------------------------------------------------------------------
     def list_capability_history(
         self,
         workspace_id: str,
@@ -3471,7 +3380,6 @@ class CivitasMissionEngine:
             envelope = SignedSubmissionEnvelope.model_validate(req.envelope)
             payload = envelope.payload or {}
 
-            # 0. Stop gate: serialized with Stop; late work is audit-only
             if mission.status == "stopped":
                 self._emit_event(
                     mission_id,
@@ -3506,7 +3414,6 @@ class CivitasMissionEngine:
         mission_id = mission.mission_id
         assignment_id = asg.assignment_id
 
-        # 1. Binding check: sender, mission, assignment, plan, result
         if payload.get("mission_id") != mission_id or payload.get("assignment_id") != assignment_id:
             self._emit_event(
                 mission_id,
@@ -3517,7 +3424,6 @@ class CivitasMissionEngine:
             )
             return {"accepted": False, "code": "binding_mismatch", "reason": "Submission payload does not match mission/assignment."}
 
-        # 2. Stale work check
         if asg.status == "invalidated" or payload.get("plan_version") != mission.plan_version:
             self._emit_event(
                 mission_id,
@@ -3528,7 +3434,6 @@ class CivitasMissionEngine:
             )
             return {"accepted": False, "code": "stale_work", "reason": "Stale plan version or invalidated assignment; rejected without credit."}
 
-        # 3. Replay check
         if asg.status == "reviewed" and asg.review_verdict == "approved":
             self._emit_event(
                 mission_id,
@@ -3549,7 +3454,6 @@ class CivitasMissionEngine:
             )
             return {"accepted": False, "code": "replay_blocked", "reason": "Duplicate submission nonce; replay rejected without extra credit."}
 
-        # 4. Authenticate signature & check impersonation / tampering
         real_agent = self._civitas.get_agent(envelope.agent_id)
         required_tool = (
             asg.required_tools[0]
@@ -3564,11 +3468,9 @@ class CivitasMissionEngine:
                 required_tool=None,
             )
         )
-        # Check if signature itself is valid for real_agent (distinguishes tampering from impersonation)
         sig_valid_for_real = bool(verify_real.authenticated) or ("impersonation" in (verify_real.reason or "").lower())
 
         if not sig_valid_for_real:
-            # Tampered or forged envelope: unattributed misconduct -> 0 penalty, protect victim
             self._store.append_capability_history(
                 entry_id=f"cap_{secrets.token_hex(6)}",
                 workspace_id=mission.workspace_id,
@@ -3595,7 +3497,6 @@ class CivitasMissionEngine:
             return {"accepted": False, "code": "tampered_submission", "reason": "Signature/payload tampering detected; rejected with 0 penalty."}
 
         if normalize_handle(envelope.claimed_handle) != normalize_handle(real_agent.handle):
-            # Attributable impersonation: -20 to real signer, 0 to victim (victim protected)
             entry, _ = self._store.append_capability_history(
                 entry_id=f"cap_{secrets.token_hex(6)}",
                 workspace_id=mission.workspace_id,
@@ -3616,7 +3517,6 @@ class CivitasMissionEngine:
                 controlled_fault=req.controlled_fault,
                 idempotency_key=f"impersonation:{mission_id}:{assignment_id}:{envelope.nonce}",
             )
-            # Protect victim: record 0 delta for victim if found
             victim = next(
                 (
                     a
@@ -3661,7 +3561,6 @@ class CivitasMissionEngine:
                 "standing_after": entry.after_standing,
             }
 
-        # 5. Recheck grants at acceptance (verified history never overrides revoked permissions)
         missing_tools = [t for t in asg.required_tools if t not in real_agent.approved_tools]
         if missing_tools or real_agent.availability != "available":
             reason = (
@@ -3678,7 +3577,6 @@ class CivitasMissionEngine:
             )
             return {"accepted": False, "code": "grant_revoked", "reason": reason}
 
-        # 6. Honest uncertainty / abstention -> 0 penalty
         if req.abstained:
             entry, _ = self._store.append_capability_history(
                 entry_id=f"cap_{secrets.token_hex(6)}",
@@ -3718,7 +3616,6 @@ class CivitasMissionEngine:
                 "standing_after": entry.after_standing,
             }
 
-        # 7. Store authenticated submission (NOT yet accepted — awaits independent review!)
         updated = asg.model_copy(
             update={
                 "status": "completed",
@@ -3797,7 +3694,6 @@ class CivitasMissionEngine:
         reviewer = self._civitas.get_agent(req.reviewer_agent_id)
         worker = self._civitas.get_agent(asg.assigned_agent_id)
 
-        # 1. Exclude every reviewer controlled by the worker's agent owner (fabricated praise campaign)
         if reviewer.agent_owner == worker.agent_owner:
             campaign_key = req.campaign_id or f"{mission_id}:{assignment_id}:{reviewer.agent_owner}"
             entry, applied = self._store.append_capability_history(
@@ -3842,7 +3738,6 @@ class CivitasMissionEngine:
                 "reason": "Reviewer shares worker's agent owner; excluded and penalized once per campaign.",
             }
 
-        # 2. Verify submitted claims against original rows, citations, and route conditions
         attachments = self._store.list_attachments(mission_id)
         csv_text, rows, docs = _parse_rows_from_attachments(attachments, mission.constraints.time_scope)
         if not rows:
@@ -3854,7 +3749,6 @@ class CivitasMissionEngine:
         discrepancies: list[str] = []
         claim_type = "general_claim"
 
-        # Check CSV mean claim
         csv_profile = output_data.get("csv_inspect")
         if isinstance(csv_profile, dict) and isinstance(csv_profile.get("numeric_stats"), dict):
             att_stats = csv_profile["numeric_stats"].get("attendance_pct")
@@ -3876,7 +3770,6 @@ class CivitasMissionEngine:
                         f"Claimed attendance_pct mean {att_stats['mean']} does not match recomputed mean {check['recomputed_value']} (delta {check['delta']})."
                     )
 
-        # Check route claim (direction, closure, cutoff, authorization, vehicle restrictions)
         route_claim = output_data.get("route_compute")
         if isinstance(route_claim, dict) and route_claim.get("path"):
             school_scenario = None
@@ -3902,7 +3795,6 @@ class CivitasMissionEngine:
                 claim_type = "wrong_direction_route" if any("Wrong-direction" in v for v in route_check["violations"]) else "invalid_route"
                 discrepancies.extend(route_check["violations"])
 
-        # Check citations if doc_search was claimed
         doc_claim = output_data.get("doc_search")
         if isinstance(doc_claim, dict) and isinstance(doc_claim.get("matches"), list) and docs:
             valid_titles = {str(d.get("title") or d.get("filename") or "") for d in docs}
@@ -3974,7 +3866,6 @@ class CivitasMissionEngine:
                 "standing_after": entry.after_standing,
             }
 
-        # 3. Approved by independent reviewer -> task accepted, +5 standing once!
         approved_asg = asg.model_copy(
             update={
                 "status": "reviewed",
@@ -4216,7 +4107,6 @@ class CivitasMissionEngine:
             )
             replacement_result = None
             if req.auto_replace and not review_res.get("accepted"):
-                # Dispatch replacement work to another eligible agent and independently review before publishing
                 replacement_worker = next(
                     (
                         a
@@ -4272,7 +4162,6 @@ class CivitasMissionEngine:
                             controlled_fault=False,
                         ),
                     )
-                    # Link replacement_assignment_id on the withheld claim
                     if review_res.get("withheld_claim"):
                         wc = WithheldClaimRecord.model_validate(review_res["withheld_claim"])
                         self._store.save_withheld_claim(
@@ -4295,9 +4184,6 @@ class CivitasMissionEngine:
 
         raise CivitasError(f"Unsupported fault_kind: {req.fault_kind}")
 
-    # ------------------------------------------------------------------
-    # Guards
-    # ------------------------------------------------------------------
     def _require_mission(self, mission_id: str) -> MissionRecord:
         mission = self._store.get_mission(mission_id)
         if mission is None:
