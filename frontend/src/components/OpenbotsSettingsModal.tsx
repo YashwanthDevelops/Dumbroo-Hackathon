@@ -145,7 +145,7 @@ function ModelSetting() {
 }
 
 function LocalModelsPanel() {
-  const { preferences, updatePreferences } = useOpenbotsStore();
+  const { preferences, updatePreferences, setSettingsOpen } = useOpenbotsStore();
   const [urlDraft, setUrlDraft] = useState(
     preferences.localOllamaUrl || DEFAULT_LOCAL_OLLAMA_URL,
   );
@@ -161,7 +161,7 @@ function LocalModelsPanel() {
     setProbing(true);
     setTestNote(null);
     updatePreferences({ localOllamaUrl: resolved, enableBrowserLocalModels: true });
-    const result = await probeBrowserOllama(resolved, 3000);
+    const result = await probeBrowserOllama(resolved, isLoopbackUrl(resolved) ? 3000 : 8000);
     setProbe(result);
     setProbing(false);
   };
@@ -266,15 +266,19 @@ function LocalModelsPanel() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const resolved = normalizeOllamaUrl(urlDraft);
                         updatePreferences({
+                          localOllamaUrl: resolved,
+                          enableBrowserLocalModels: true,
                           modelId: `device:${m.name}`,
                           modelProvider: "local",
-                        })
-                      }
+                        });
+                        setSettingsOpen(false);
+                      }}
                       className="rounded bg-[var(--ob-accent)] px-2 py-0.5 text-[11px] font-medium text-white"
                     >
-                      Use
+                      {preferences.modelId === `device:${m.name}` ? "Active ✓" : "Use"}
                     </button>
                   </div>
                 </div>

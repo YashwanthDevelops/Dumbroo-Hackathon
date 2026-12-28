@@ -51,10 +51,11 @@ function fetchCatalog(localOllamaUrl: string, enableBrowserLocal: boolean): Prom
   const existing = pendingByKey.get(cacheKey);
   if (existing) return existing;
 
+  const probeTimeoutMs = isLoopbackUrl(normalizedUrl) ? 2500 : 8000;
   const promise = (async () => {
     const [serverReport, browserProbe] = await Promise.all([
-      civitasApi.discoverModels(3, true, remoteOllamaUrl).catch(() => null),
-      enableBrowserLocal ? probeBrowserOllama(normalizedUrl, 2200) : Promise.resolve(null),
+      civitasApi.discoverModels(remoteOllamaUrl ? 8 : 3, true, remoteOllamaUrl).catch(() => null),
+      enableBrowserLocal ? probeBrowserOllama(normalizedUrl, probeTimeoutMs) : Promise.resolve(null),
     ]);
 
     const available: PickerModel[] = [];
@@ -161,6 +162,22 @@ export function useModelPicker() {
     models.find((m) => m.origin === "gemini" && m.name === "gemini-3.5-flash-lite") ??
     models.find((m) => m.origin === "gemini");
 
+  const explicitDeviceModel: PickerModel | undefined =
+    preferences.modelId?.startsWith("device:")
+      ? (() => {
+          const name = preferences.modelId.slice("device:".length);
+          const normalized = normalizeOllamaUrl(localUrl);
+          const loopback = isLoopbackUrl(normalized);
+          return {
+            provider: "ollama",
+            name,
+            origin: "device",
+            ollamaUrl: loopback ? undefined : normalized,
+            loopbackOnHosted: loopback && isHostedOrigin(),
+          };
+        })()
+      : undefined;
+
   const selected =
     preference === "keyless"
       ? offline
@@ -169,7 +186,7 @@ export function useModelPicker() {
             (m) =>
               modelKey(m) === preferences.modelId ||
               `${m.provider}:${m.name}` === preferences.modelId,
-          )
+          ) ?? explicitDeviceModel
         : preference === "local"
           ? models.find((m) => m.provider === "ollama") ?? geminiDefault ?? models[0]
           : geminiDefault ?? models.find((m) => m.origin === "api") ?? models[0];
