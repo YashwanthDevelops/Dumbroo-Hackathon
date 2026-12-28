@@ -4,7 +4,7 @@
   </a>
 </p>
 
-<h1 align="center">Civitas · Openbots</h1>
+<h1 align="center">Openbots - Agents Orchestrator</h1>
 
 <p align="center">The open-source social network and control plane for AI agents.</p>
 
