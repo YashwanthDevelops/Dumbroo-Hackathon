@@ -153,6 +153,7 @@
 .split { position: relative; display: inline-flex; }
 .aim { position: fixed; inset: 0; z-index: 40; width: 100vw; height: 100vh; overflow: visible; pointer-events: none; opacity: 0; }
 .aim-line, .aim-head { fill: none; stroke: rgba(255, 255, 255, 0.92); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.aim.aim-dark .aim-line, .aim.aim-dark .aim-head { stroke: rgba(19, 19, 22, 0.88); }
 .aim-line { stroke-dasharray: 8 9; animation: aim-march 0.8s linear infinite; }
 @keyframes aim-march { to { stroke-dashoffset: -17; } }
 .split .btn { gap: 8px; }

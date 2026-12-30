@@ -116,12 +116,12 @@ if (bill) {
   });
 }
 
-// a dashed arrow swoops from the pointer into the closing download button whenever you are near it. every point is on a
+// a dashed arrow swoops from the pointer into the primary button whenever you are near it. every point is on a
 // spring, so the curve follows the pointer with a little lag and settles instead of snapping
-const cta = $('.end .btn.dark');
-if (cta && fine && !still) {
+function mountAim(cta, extraClass = '') {
+  if (!cta || !fine || still) return;
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), line = document.createElementNS(NS, 'path'), head = document.createElementNS(NS, 'path');
-  svg.setAttribute('class', 'aim'); svg.setAttribute('aria-hidden', 'true'); line.setAttribute('class', 'aim-line'); head.setAttribute('class', 'aim-head');
+  svg.setAttribute('class', extraClass ? `aim ${extraClass}` : 'aim'); svg.setAttribute('aria-hidden', 'true'); line.setAttribute('class', 'aim-line'); head.setAttribute('class', 'aim-head');
   svg.append(line, head); document.body.append(svg);
   const REACH = 760, K = 0.14, DAMP = 0.7;
   const spring = () => ({ x: 0, y: 0, vx: 0, vy: 0 });
@@ -171,9 +171,12 @@ if (cta && fine && !still) {
   document.addEventListener('pointerleave', () => { mx = -1; go(); });
 }
 
+mountAim($('.hero .btn.dark'), 'aim-dark');
+mountAim($('.end .btn.dark'));
+
 const dusk = $('[data-dusk]'), hour = new Date().getHours();
-if (dusk && hour >= 17 && hour < 20) dusk.textContent = "openbots is ready. your agents are waiting for a mission.";
-else if (dusk && hour < 5) dusk.textContent = "late session? openbots still runs keyless and offline.";
+if (dusk && hour >= 17 && hour < 20) dusk.textContent = "openbots is ready. your agents are waiting for a task.";
+else if (dusk && hour < 5) dusk.textContent = "late session? openbots works locally without an api key.";
 
 // every screen: the screens come on one after another the first time the scene is seen; poke juno on any of them and
 // she reacts on all three, because it is the same bot
